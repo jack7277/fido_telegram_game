@@ -1,0 +1,41 @@
+.idea/
+__pycache__/
+.local/
+venv/
+.venv/
+test*.py
+*.7z
+*.zip
+
+# Game saves and data
+saves/
+*.pkl
+*.dat
+fido.dat
+log
+errlog
+
+# Python
+*.py[cod]
+*$py.class
+*.so
+.Python
+*.egg-info/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Environment
+.env
+
+# Testing
+.pytest_cache/
+.coverage
+htmlcov/
+.tox/
+*.cover
+.hypothesis/
+coverage.xml
+*.log
+/.coveragerc

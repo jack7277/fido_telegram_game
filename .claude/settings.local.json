@@ -1,0 +1,17 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(python -m py_compile:*)",
+      "Bash(python -c:*)",
+      "Bash(cat:*)",
+      "Bash(dir /B C:prjfido)",
+      "Bash(pip install:*)",
+      "Bash(python -m pytest:*)",
+      "Bash(dir:*)",
+      "Bash(python test_antivirus.py:*)",
+      "Bash(del:*)"
+    ],
+    "deny": [],
+    "ask": []
+  }
+}
