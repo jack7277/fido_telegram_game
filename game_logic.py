@@ -47,9 +47,9 @@ class GameLogic:
             f"😊 Настроение: {p.mood}% {'😢' if p.mood < 30 else '😊' if p.mood < 70 else '😁'}",
             f"⭐ Репутация: {p.reput}",
             f"",
-            f"💻 Компьютер: {COMPUTERS[p.comp] if p.comp < len(COMPUTERS) else 'Сломан'}",
-            f"📞 Модем: {MODEM_SPEEDS[p.modem]} bps" if p.modem < len(MODEM_SPEEDS) else "Сломан",
-            f"💾 HDD: {HDD_SIZES[p.hd]}MB" if p.hd < len(HDD_SIZES) else "Нет",
+            f"💻 Компьютер: {COMPUTERS[p.comp] if 0 <= p.comp < len(COMPUTERS) else 'Сломан'}",
+            f"📞 Модем: {MODEM_SPEEDS[p.modem]} bps" if 0 <= p.modem < len(MODEM_SPEEDS) else "Сломан",
+            f"💾 HDD: {HDD_SIZES[p.hd]}MB" if 0 <= p.hd < len(HDD_SIZES) else "Нет",
             f"📦 Софт: {p.soft}KB / {p.hdspace}KB",
             f"",
             f"👥 Друзья: {p.friends}",
@@ -151,7 +151,7 @@ class GameLogic:
         stat_factor = 1 if echo.stat > 2 else echo.stat
         time = (echo.traf * echo.trafk * (self.state.Style + 1) * stat_factor *
                 comp_factor * os_factor / 10.0)
-        return max(1, int(time))
+        return max(1, round(time))
 
     def work(self) -> str:
         """Работать в течение дня"""
@@ -170,7 +170,7 @@ class GameLogic:
             return "😴 Сегодня воскресенье, выходной!"
 
         # Calculate work time and earnings
-        work_time = min(self.state.Time, random.randint(4 * 60, 8 * 60))
+        work_time = min(self.state.Time, p.wtime)
         daily_wage = p.income / 30
         earned = int((work_time / 60.0) * (daily_wage / 8))
 
@@ -178,20 +178,61 @@ class GameLogic:
         p.wdays += 1
         self.state.Time -= work_time
 
-        # Skill improvement
-        if random.randint(1, 100) <= 20:
-            p.skill[p.wprof] += 1
-            skill_msg = f"\n📈 +1 {PROF_NAMES[p.wprof]} skill"
-        else:
-            skill_msg = ""
+        # Проверка недостаточного времени на работу
+        if self.state.Time < 0:
+            if random.randint(0, -self.state.Time) > 30:
+                # Серьезное нарушение
+                penalty = int(self.state.Time / 2 / p.wtime * p.income)
+                penalty = (penalty // 5) * 5  # Округление до 5
+
+                if penalty < -50 or p.income + penalty < 50:
+                    # Увольнение
+                    old_job = PROF_NAMES[p.wprof]
+                    p.wprof = 0
+                    p.wdays = 0
+                    p.income = 0
+                    p.wtime = 0
+                    p.osreq = 0
+                    self.state.Time = 1
+                    return f"🔥 Вы были уволены с работы {old_job}!\n⚠️ Причина: недостаточно времени уделили работе!"
+                else:
+                    # Штраф
+                    p.income += penalty
+                    self.state.Time = 1
+                    return (f"⚠️ Вы уделили недостаточно внимания работе!\n"
+                            f"💸 Зарплата уменьшена на ${-penalty}\n"
+                            f"💵 Новая зарплата: ${p.income}/мес")
+
+            self.state.Time = 1
+
+        # Skill improvement (правильная логика из C++)
+        skill_msg = ""
+        if self.state.Time > p.wtime:
+            # Вероятность роста зависит от времени работы
+            if p.wtime > 0 and random.randint(0, p.wtime // 90) > 0:
+                # Величина роста зависит от времени работы и усталости
+                skill_increase = random.randint(0, p.wtime // 120) - random.randint(0, int(p.tired) >> 2) // 2
+
+                if skill_increase > 0:
+                    p.skill[p.wprof] += skill_increase
+                    skill_msg = f"\n📈 +{skill_increase} {PROF_NAMES[p.wprof]} skill"
+
+                    # Шанс 1 из 20 на премию
+                    if random.randint(0, 19) == 0:
+                        bonus = random.randint(0, p.income // 20) + 5
+                        p.income += bonus
+                        skill_msg += f"\n💰 Премия: +${bonus} к зарплате за квалификацию!"
+                elif skill_increase < 0:
+                    # Шанс 1 из 20 на штраф
+                    if random.randint(0, 19) == 0:
+                        penalty = random.randint(0, p.income // 20) + 5
+                        p.income = max(50, p.income - penalty)
+                        skill_msg = f"\n⚠️ Штраф: -${penalty} за плохую работу!"
 
         # Усталость
+        fatigue_msg = ""
         if p.tired > 50:
-            work_time = int(work_time * 0.7)
-            earned = int(earned * 0.7)
             fatigue_msg = "\n😴 Вы устали, эффективность работы снизилась"
-        else:
-            fatigue_msg = ""
 
         return (f"💼 Отработано {work_time // 60}ч {work_time % 60}м\n"
                 f"💵 Заработано: ${earned}\n"
@@ -258,8 +299,8 @@ class GameLogic:
             events = []
 
             # Ежедневные расходы
-            p.money += p.expens
-            events.append(f"💸 Ежедневные расходы: ${abs(p.expens)}")
+            p.money += int(p.expens/30)
+            events.append(f"💸 Ежедневные расходы: ${abs(int(p.expens/30))}")
 
             # Проверка долга
             if p.money < 0:
@@ -267,35 +308,59 @@ class GameLogic:
                 p.money = 0
                 events.append(f"⚠️ Вы в долгах: ${p.debt}")
 
-            # Увеличение усталости если мало спал
-            sleep_hours = (20 * 60 - self.state.Time) // 60
-            if sleep_hours < 6:
-                p.tired += 10
-                events.append(f"😴 Усталость увеличилась (спали только {sleep_hours}ч)")
-
-            # Снижение настроения от усталости
-            if p.tired > 80:
-                p.mood -= 5
-                events.append("😫 Настроение упало из-за переутомления")
-
             # Износ оборудования
             if random.randint(1, 100) <= 2:  # 2% шанс
                 events.append("⚠️ Обнаружен износ оборудования! Требуется обслуживание.")
                 p.creli -= random.randint(100, 500)
 
-            # New messages in echoes
-            for echo in self.state.echoes:
-                if echo.stat > 0:
-                    new_msgs = random.randint(5, 50)
-                    echo.newm += new_msgs
-                    echo.msg += new_msgs
+            # Study (automatic for students)
+            study_msg = self.study_day()
+            if study_msg:
+                events.append(study_msg)
 
-            # Обслуживание BBS
+            # 1. Обработка усталости от недосыпа (ПЕРЕД сменой дня)
+            if self.state.Time < 6 * 60:
+                tiredness_increase = (6 * 60 - self.state.Time) / 30
+                p.tired += tiredness_increase
+
+            # Снижение усталости от отдыха
+            p.tired -= self.state.Time / 30.0 * 4
+            if p.tired <= 0:
+                p.tired = 0
+            else:
+                # Снижение настроения от усталости
+                mood_loss = int(p.tired) % 50
+                if mood_loss > 0:
+                    p.mood -= mood_loss
+                    events.append(f"😫 Настроение упало из-за усталости (-{mood_loss})")
+
+            # 2. Переход на новый день
+            self.state.D += 1
+            self.state.Time = 20 * 60
+
+            # 3. Проверка пересыпания (если усталость > 32)
+            if p.tired > 32:
+                # Время сна: от 8 до 11 часов + 10-55 минут
+                sleep_time = (8 + random.randint(0, 3)) * 60 + 10 + random.randint(0, 9) * 5
+                sleep_hours = sleep_time // 60
+                sleep_minutes = sleep_time % 60
+
+                # Вычитаем время сна из доступного времени
+                self.state.Time -= sleep_time
+
+                # Снижаем усталость
+                p.tired -= sleep_time * 4 / 30.0
+                if p.tired < 0:
+                    p.tired = 0
+
+                events.append(f"😴 Вы проспали {sleep_hours} часов {sleep_minutes} минут!")
+
+            # Обработка почты и эхоконференций
+            mail_events = self.mailtime()
+            events.extend(mail_events)
+
+            # Обработка BBS down/up (отдельно от mailtime)
             for bbs in self.state.bbses:
-                # Сброс времени сессии
-                bbs.time = bbs.mxtime
-                # Добавление новых файлов
-                bbs.soft += random.randint(0, 150 * (bbs.modem + 1))
                 # Снятие статуса TWIT иногда
                 if bbs.mxtime == -1:
                     if random.randint(0, 19) == 0:  # Шанс 1 из 20
@@ -310,15 +375,6 @@ class GameLogic:
                         # При возвращении может измениться модем
                         bbs.modem = random.randint(0, 5)
                         events.append(f"✅ {bbs.name} снова в сети!")
-
-            # Study (automatic for students)
-            study_msg = self.study_day()
-            if study_msg:
-                events.append(study_msg)
-
-            # Advance date
-            self.state.D += 1
-            self.state.Time = 20 * 60
 
             # Check session results (for university)
             session_msg = self.check_session()
@@ -487,7 +543,7 @@ class GameLogic:
             else:
                 status = f"✅ {bbs.time}/{bbs.mxtime}min"
 
-            modem = f"📞 {MODEM_SPEEDS[bbs.modem]}bps"
+            modem = f"📞 {MODEM_SPEEDS[bbs.modem]}bps" if 0 <= bbs.modem < len(MODEM_SPEEDS) else "📞 ???"
             ratio = f"↑{bbs.U}K ↓{bbs.D}K"
             result.append((i, bbs.name, f"{status} {modem} {ratio}"))
         return result
@@ -499,6 +555,10 @@ class GameLogic:
 
         bbs = self.state.bbses[bbs_idx]
         p = self.state.player
+
+        # Проверка модема игрока
+        if p.modem < 0 or p.modem >= len(MODEM_SPEEDS):
+            return {"error": "❌ У вас нет рабочего модема! Купите или почините модем."}
 
         # Проверка, работает ли BBS
         if bbs.down:
@@ -523,7 +583,10 @@ class GameLogic:
         session_time = min(self.state.Time, bbs.time)
 
         # Calculate connection speed (minimum of user and BBS modem)
-        con_speed = min(MODEM_SPEEDS[p.modem], MODEM_SPEEDS[bbs.modem])
+        # Гарантируем что индексы валидны
+        user_modem_speed = MODEM_SPEEDS[p.modem] if 0 <= p.modem < len(MODEM_SPEEDS) else 2400
+        bbs_modem_speed = MODEM_SPEEDS[bbs.modem] if 0 <= bbs.modem < len(MODEM_SPEEDS) else 2400
+        con_speed = min(user_modem_speed, bbs_modem_speed)
         cps = con_speed // (10 + random.randint(0, 9))  # Characters per second
 
         # Load BBS welcome screen
@@ -878,6 +941,34 @@ class GameLogic:
         # Проверка, учится ли игрок
         if not p.sprof or p.sdays < 0:
             return ""
+
+        # ПРОВЕРКА СЕССИИ (ПЕРЕД учёбой, как в оригинале C++)
+        if p.spay < 0:  # Университет
+            # Конец сессии (25 января или 25 июня)
+            if (self.state.D.day() == 25 and self.state.D.month() == 1) or \
+               (self.state.D.day() == 25 and self.state.D.month() == 6):
+
+                if p.mark < 3.0:
+                    return self.expel_student("❌ Вы провалили сессию и отчислены!")
+                elif p.mark < 4.5:
+                    p.spay = -30
+                    p.mood = min(150, p.mood + 5)
+                    return "📖 Вы сдали сессию...\n💵 Стипендия: $30/мес"
+                elif p.mark < 5.0:
+                    p.spay = -40
+                    p.mood = min(150, p.mood + 10)
+                    return "📖 Вы сдали сессию хорошо!\n💵 Стипендия: $40/мес"
+                else:
+                    p.spay = -50
+                    p.mood = min(150, p.mood + 15)
+                    return "🎓 Вы сдали сессию отлично!\n💵 Стипендия: $50/мес"
+
+            # Начало сессии (2 января или 1 июня) - проверка допуска
+            if (self.state.D.day() == 2 and self.state.D.month() == 1) or \
+               (self.state.D.day() == 1 and self.state.D.month() == 6):
+
+                if p.mark < 2.5:
+                    return self.expel_student("❌ Вы не сдали зачёты и отчислены!")
 
         # Проверка воскресенья
         if self.state.D.weekday() == 6:
@@ -1408,6 +1499,146 @@ class GameLogic:
                 "success": False,
                 "message": "❌ Нет, никто не смог тебя спасти...\n\n🪖 *Тебя забрали в армию.*\n\n*ИГРА ОКОНЧЕНА*"
             }
+
+    def mailtime(self) -> list:
+        """Обработка почты и эхоконференций (вызывается ежедневно)"""
+        p = self.state.player
+        events = []
+        lost = 0
+
+        # Массив вероятностей [+] для каждого Style (из оригинала C++)
+        PROB_PLUS = [0, 1, 4, 8]  # Read-only, Пассивный, Активный, Flame
+
+        # 1. Сброс времени и добавление софта на BBS
+        for bbs in self.state.bbses:
+            bbs.time = bbs.mxtime
+            bbs.soft += random.randint(0, 150 * (bbs.modem + 1))
+
+        # 2. Обработка эхоконференций
+        for i, echo in enumerate(self.state.echoes):
+            # Сброс [+] каждый месяц (если день совпадает с датой начала игры)
+            if self.state.D.day() == self.state.SD.day() and echo.stat != 2 and echo.izverg and random.randint(0, 3) == 0:
+                echo.plus = 0
+                events.append(f"✅ Модератор {echo.name} простил вам старые [+]")
+
+            # Снижение счетчика read на 25
+            echo.read = max(0, echo.read - 25)
+
+            if echo.stat > 0:  # Активное эхо
+                if not self.state.Down:
+                    # Модерируемые эхо (stat == 2)
+                    if echo.stat == 2:
+                        if not echo.read:
+                            # Траффик падает если не читали
+                            echo.traf *= (5.0 - self.state.Style + random.randint(0, 4)) / 10
+
+                        if echo.traf <= 2:
+                            # Эхо закрылось!
+                            events.append(f"❌ Модерируемая эхо {echo.name} закрылась! Траффик упал до 0.")
+                            # Удаление эхо
+                            self.state.echoes.pop(i)
+                            p.mood -= 10
+                            p.reput -= 4 + self.state.Style
+                            break
+                    else:
+                        # Обычные эхо
+                        if i > 0:  # Не NETMAIL
+                            echo.traf += random.randint(-3, 5)
+                            if echo.traf <= 2:
+                                echo.traf = random.randint(5, 9)
+
+                        # Модераторская проверка
+                        if (echo.mark < 2 or p.points > 0) and random.randint(0, echo.new1) + 1 > echo.newm:
+                            # Проверка получения [+]
+                            chance = PROB_PLUS[self.state.Style] * echo.izverg * (1 + random.randint(0, p.points) / 32.0)
+                            if random.randint(0, 99) < chance:
+                                echo.plus += 1
+                                p.reput -= 2
+                                p.mood -= (2 << echo.plus)
+
+                                if echo.plus == 1:
+                                    events.append(f"⚠️ [+] от модератора {echo.name}!")
+                                elif echo.plus == 2:
+                                    events.append(f"⚠️ [++] от модератора {echo.name}! Будьте осторожнее!")
+                                elif echo.plus >= 3:
+                                    # Отключение от эхо на 92 дня
+                                    echo.stat = 0
+                                    echo.dl = self.state.D + 92
+                                    p.reput -= 5
+                                    events.append(f"🔴 [!!!] Вы отключены от {echo.name} до {echo.dl.day()}.{echo.dl.month()}.{echo.dl.year()}!")
+
+                    # Добавление сообщений в NETMAIL от других эхо
+                    if i > 0 and random.randint(0, echo.new1) + 1 > echo.newm and random.randint(0, self.state.Style) > 0:
+                        self.state.echoes[0].msg += 1
+                        self.state.echoes[0].newm += 1
+                        self.state.echoes[0].new1 += 1
+
+                    # Ограничение траффика
+                    if i > 0 and echo.traf >= 1000:
+                        echo.traf = 1800
+
+                    # Новые сообщения
+                    echo.newm += echo.traf // 2
+                    echo.msg += echo.traf // 2
+
+                    # Лимиты сообщений
+                    lim = (echo.traf // 200 + 1) * 100
+                    if echo.msg > lim:
+                        echo.msg = lim
+                    if echo.newm > lim:
+                        if echo.mark < 2:
+                            lost += echo.newm - lim
+                        echo.newm = lim
+
+                    echo.new1 = echo.newm
+            else:
+                # Неактивное эхо
+                if echo.dl == self.state.D:
+                    echo.plus = 0
+
+                # Поинты запрашивают подключение
+                if random.randint(0, p.points) > random.randint(0, 15) and echo.plus < 3 and not self.state.Down and i > 1:
+                    events.append(f"📡 Ваши поинты запрашивают подключение к {echo.name}")
+                    # В оригинале тут можно автоматически подключиться, но это требует UI
+
+        if self.state.Down:
+            return events
+
+        # 3. Потерянные сообщения
+        if lost > 0:
+            mood_loss = (random.randint(0, lost) >> 1) % 30
+            p.mood -= mood_loss
+            events.append(f"😢 Вы не успели прочесть все письма, и это портит ваше настроение (-{mood_loss})")
+
+        # 4. Автоматическое чтение эхо для Point+
+        if p.status > 0 and not self.state.Down:
+            # Автоматическое чтение эхо
+            # В оригинале тут вызов echread(0), но это требует UI
+            pass
+
+        # 5. Настроение от поинтов
+        if p.points > 0:
+            mood_gain = random.randint(0, p.points >> 3)
+            if mood_gain > 0:
+                p.mood = min(150, p.mood + mood_gain)
+
+        # 6. Софт для сисопов
+        if p.sysop:
+            soft_kb = random.randint(0, 150 * (p.modem + 1))
+            p.soft += soft_kb
+            if random.randint(0, soft_kb) < (soft_kb >> 3):
+                p.virus += 1
+
+            time_spent = int(soft_kb * 0.1 + random.randint(0, 19))
+            self.state.Time -= time_spent
+
+            if self.state.Time < 0:
+                mood_loss = (random.randint(0, -self.state.Time) >> 1) % 30
+                p.mood -= mood_loss
+                events.append(f"😢 Вы не успели следить за своим BBS, и это портит настроение (-{mood_loss})")
+                self.state.Time = 1
+
+        return events
 
     def check_economic_crisis(self) -> list:
         """Проверка экономических кризисов (только для нестабильной страны)"""

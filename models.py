@@ -430,9 +430,11 @@ def random_choice(max_val: int) -> int:
 def studper(d: Date) -> int:
     """Период обучения: 0=сессия, 1=семестр, 2=каникулы"""
     md = d.month() + d.day() / 100.0
-    if md < 1.25 or (md >= 1.06 and md < 25.06):
+    # Сессия: до 25 января ИЛИ с 1 по 25 июня
+    if md < 1.25 or (md >= 6.01 and md < 6.25):
         return 0  # Сессия
-    elif md >= 1.09 or (md >= 6.02 and md < 1.06):
+    # Семестр: с 1 сентября ИЛИ с 6 февраля до 1 июня
+    elif md >= 9.01 or (md >= 2.06 and md < 6.01):
         return 1  # Семестр
     else:
         return 2  # Каникулы
