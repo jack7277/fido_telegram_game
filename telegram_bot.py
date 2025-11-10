@@ -2,15 +2,16 @@
 Telegram Bot Interface for FIDO game
 """
 import os
-import json
 import pickle
 from typing import Dict, Optional
+
 from dotenv import load_dotenv
-from telebot import TeleBot, types
-from telebot.types import InlineKeyboardMarkup, InlineKeyboardButton, ReplyKeyboardMarkup, KeyboardButton
 from loguru import logger
-from models import GameState, CITIES, PROF_NAMES
+from telebot import TeleBot
+from telebot.types import InlineKeyboardMarkup, InlineKeyboardButton, ReplyKeyboardMarkup, KeyboardButton
+
 from game_logic import GameLogic
+from models import GameState, CITIES
 
 # Загружаем переменные из .env файла
 load_dotenv()
@@ -103,8 +104,8 @@ class FidoBot:
                     "Используйте кнопки ниже для управления игрой!"
                 )
                 self.bot.send_message(message.chat.id, welcome_text,
-                                    parse_mode='Markdown',
-                                    reply_markup=self._get_start_keyboard())
+                                      parse_mode='Markdown',
+                                      reply_markup=self._get_start_keyboard())
                 logger.debug(f"User {user_id} /start completed successfully")
             except Exception as e:
                 logger.exception(f"Error in /start handler for user {user_id}: {e}")
@@ -250,7 +251,7 @@ class FidoBot:
                         # Два города в ряд
                         markup.row(
                             InlineKeyboardButton(f"🏙 {CITIES[i]['name']}", callback_data=f"city_{i}"),
-                            InlineKeyboardButton(f"🏙 {CITIES[i+1]['name']}", callback_data=f"city_{i+1}")
+                            InlineKeyboardButton(f"🏙 {CITIES[i + 1]['name']}", callback_data=f"city_{i + 1}")
                         )
                     else:
                         # Последний город в отдельной строке
@@ -259,8 +260,8 @@ class FidoBot:
                         )
 
                 self.bot.send_message(message.chat.id,
-                                    f"Выберите ваш город ({len(CITIES)} доступно):",
-                                    reply_markup=markup)
+                                      f"Выберите ваш город ({len(CITIES)} доступно):",
+                                      reply_markup=markup)
                 logger.debug(f"User {user_id} /new completed successfully")
             except Exception as e:
                 logger.exception(f"Error in /new handler for user {user_id}: {e}")
@@ -354,7 +355,7 @@ class FidoBot:
                 state, logic = self._get_game(user_id)
                 if not state:
                     self.bot.send_message(message.chat.id, "❌ Нет активной игры. Начните новую игру!",
-                                        reply_markup=self._get_start_keyboard())
+                                          reply_markup=self._get_start_keyboard())
                     return
 
                 status_text = logic.get_status_info()
@@ -376,7 +377,7 @@ class FidoBot:
             state, logic = self._get_game(user_id)
             if not state:
                 self.bot.send_message(message.chat.id, "❌ Нет активной игры. Начните новую игру!",
-                                    reply_markup=self._get_start_keyboard())
+                                      reply_markup=self._get_start_keyboard())
                 return
 
             echo_list = logic.get_echo_list()
@@ -460,7 +461,7 @@ class FidoBot:
             state, logic = self._get_game(user_id)
             if not state:
                 self.bot.send_message(message.chat.id, "❌ Нет активной игры. Начните новую игру!",
-                                    reply_markup=self._get_start_keyboard())
+                                      reply_markup=self._get_start_keyboard())
                 return
 
             result = logic.work()
@@ -472,7 +473,7 @@ class FidoBot:
             state, logic = self._get_game(user_id)
             if not state:
                 self.bot.send_message(message.chat.id, "❌ Нет активной игры. Начните новую игру!",
-                                    reply_markup=self._get_start_keyboard())
+                                      reply_markup=self._get_start_keyboard())
                 return
 
             markup = InlineKeyboardMarkup()
@@ -503,7 +504,7 @@ class FidoBot:
             state, logic = self._get_game(user_id)
             if not state:
                 self.bot.send_message(message.chat.id, "❌ Нет активной игры. Начните новую игру!",
-                                    reply_markup=self._get_start_keyboard())
+                                      reply_markup=self._get_start_keyboard())
                 return
 
             result = logic.entertainment()
@@ -515,7 +516,7 @@ class FidoBot:
             state, logic = self._get_game(user_id)
             if not state:
                 self.bot.send_message(message.chat.id, "❌ Нет активной игры. Начните новую игру!",
-                                    reply_markup=self._get_start_keyboard())
+                                      reply_markup=self._get_start_keyboard())
                 return
 
             markup = InlineKeyboardMarkup()
@@ -550,7 +551,7 @@ class FidoBot:
             state, logic = self._get_game(user_id)
             if not state:
                 self.bot.send_message(message.chat.id, "❌ Нет активной игры. Начните новую игру!",
-                                    reply_markup=self._get_start_keyboard())
+                                      reply_markup=self._get_start_keyboard())
                 return
 
             markup = InlineKeyboardMarkup()
@@ -581,7 +582,7 @@ class FidoBot:
             state, logic = self._get_game(user_id)
             if not state:
                 self.bot.send_message(message.chat.id, "❌ Нет активной игры. Начните новую игру!",
-                                    reply_markup=self._get_start_keyboard())
+                                      reply_markup=self._get_start_keyboard())
                 return
 
             p = state.player
@@ -638,7 +639,7 @@ class FidoBot:
 
             self.bot.answer_callback_query(call.id)
             self.bot.edit_message_text(response, call.message.chat.id, call.message.message_id,
-                                     parse_mode='Markdown')
+                                       parse_mode='Markdown')
 
         @self.bot.callback_query_handler(func=lambda call: call.data == 'installos')
         def installos_callback(call):
@@ -727,21 +728,21 @@ class FidoBot:
 
             for i, offer in enumerate(offers):
                 if offer["volume"] > 0:
-                    text += f"{i+1}. {offer['name']}: ${offer['price']} ({offer['volume']}MB)\n"
+                    text += f"{i + 1}. {offer['name']}: ${offer['price']} ({offer['volume']}MB)\n"
                     markup.row(InlineKeyboardButton(
-                        f"{i+1}. ${offer['price']} - {offer['volume']}MB",
+                        f"{i + 1}. ${offer['price']} - {offer['volume']}MB",
                         callback_data=f"buysoft_purchase_{soft_type}_{i}_{offer['price']}_{offer['volume']}"
                     ))
                 else:
-                    text += f"{i+1}. {offer['name']}: ${offer['price']}\n"
+                    text += f"{i + 1}. {offer['name']}: ${offer['price']}\n"
                     markup.row(InlineKeyboardButton(
-                        f"{i+1}. ${offer['price']}",
+                        f"{i + 1}. ${offer['price']}",
                         callback_data=f"buysoft_purchase_{soft_type}_{i}_{offer['price']}_0"
                     ))
 
             self.bot.answer_callback_query(call.id)
             self.bot.edit_message_text(text, call.message.chat.id, call.message.message_id,
-                                     reply_markup=markup, parse_mode='Markdown')
+                                       reply_markup=markup, parse_mode='Markdown')
 
         @self.bot.callback_query_handler(func=lambda call: call.data.startswith('buysoft_purchase_'))
         def buysoft_purchase_callback(call):
@@ -762,7 +763,7 @@ class FidoBot:
 
             self.bot.answer_callback_query(call.id)
             self.bot.edit_message_text(result, call.message.chat.id, call.message.message_id,
-                                     parse_mode='Markdown')
+                                       parse_mode='Markdown')
 
             # Auto-save after purchase
             self._save_game(user_id, state)
@@ -774,7 +775,7 @@ class FidoBot:
             state, logic = self._get_game(user_id)
             if not state:
                 self.bot.send_message(message.chat.id, "❌ Нет активной игры. Начните новую игру!",
-                                    reply_markup=self._get_start_keyboard())
+                                      reply_markup=self._get_start_keyboard())
                 return
 
             # Меню работы
@@ -848,7 +849,7 @@ class FidoBot:
                 )
                 self.bot.answer_callback_query(call.id)
                 self.bot.edit_message_text(result["message"], call.message.chat.id, call.message.message_id,
-                                         reply_markup=markup)
+                                           reply_markup=markup)
                 return
 
             # Обычные предложения работы
@@ -864,9 +865,9 @@ class FidoBot:
                 prof_name = PROF_NAMES[offer["profession"]]
                 salary = offer["salary"]
                 work_time = offer["work_time"]
-                text += f"{i+1}. {prof_name}: ${salary}/мес, {work_time // 60}ч {work_time % 60}м/день\n"
+                text += f"{i + 1}. {prof_name}: ${salary}/мес, {work_time // 60}ч {work_time % 60}м/день\n"
                 markup.row(InlineKeyboardButton(
-                    f"{i+1}. {prof_name} - ${salary}",
+                    f"{i + 1}. {prof_name} - ${salary}",
                     callback_data=f"acceptjob_{i}"
                 ))
 
@@ -877,7 +878,7 @@ class FidoBot:
 
             self.bot.answer_callback_query(call.id)
             self.bot.edit_message_text(text, call.message.chat.id, call.message.message_id,
-                                     reply_markup=markup, parse_mode='Markdown')
+                                       reply_markup=markup, parse_mode='Markdown')
 
         @self.bot.callback_query_handler(func=lambda call: call.data.startswith('acceptjob_'))
         def acceptjob_callback(call):
@@ -1107,14 +1108,14 @@ class FidoBot:
             elif result.get("success"):
                 # Успех - освобождение или отсрочка
                 self.bot.edit_message_text(result["message"], call.message.chat.id, call.message.message_id,
-                                         parse_mode='Markdown')
+                                           parse_mode='Markdown')
                 # Auto-save after military bribe success
                 self._save_game(user_id, state)
                 logger.info(f"User {user_id} game auto-saved after military bribe")
             else:
                 # Провал - армия (конец игры)
                 self.bot.edit_message_text(result["message"], call.message.chat.id, call.message.message_id,
-                                         parse_mode='Markdown')
+                                           parse_mode='Markdown')
                 # Удалить игру
                 if user_id in self.games:
                     del self.games[user_id]
@@ -1134,14 +1135,14 @@ class FidoBot:
             if result.get("success"):
                 # Успех - отсрочка
                 self.bot.edit_message_text(result["message"], call.message.chat.id, call.message.message_id,
-                                         parse_mode='Markdown')
+                                           parse_mode='Markdown')
                 # Auto-save after military friends help
                 self._save_game(user_id, state)
                 logger.info(f"User {user_id} game auto-saved after military friends help")
             else:
                 # Провал - армия (конец игры)
                 self.bot.edit_message_text(result["message"], call.message.chat.id, call.message.message_id,
-                                         parse_mode='Markdown')
+                                           parse_mode='Markdown')
                 # Удалить игру
                 if user_id in self.games:
                     del self.games[user_id]
@@ -1152,7 +1153,7 @@ class FidoBot:
             state, logic = self._get_game(user_id)
             if not state:
                 self.bot.send_message(message.chat.id, "❌ Нет активной игры. Начните новую игру!",
-                                    reply_markup=self._get_start_keyboard())
+                                      reply_markup=self._get_start_keyboard())
                 return
 
             # Показываем меню учёбы
@@ -1161,7 +1162,8 @@ class FidoBot:
             if state.player.sprof:
                 # Уже учится
                 markup.row(InlineKeyboardButton(f"📊 Инфо", callback_data="study_info"))
-                markup.row(InlineKeyboardButton(f"⚡ Интенсивность ({state.player.intens}%)", callback_data="study_intensity"))
+                markup.row(
+                    InlineKeyboardButton(f"⚡ Интенсивность ({state.player.intens}%)", callback_data="study_intensity"))
                 markup.row(InlineKeyboardButton("🚫 Бросить учёбу", callback_data="study_quit"))
                 self.bot.send_message(
                     message.chat.id,
@@ -1345,7 +1347,7 @@ class FidoBot:
             state, logic = self._get_game(user_id)
             if not state:
                 self.bot.send_message(message.chat.id, "❌ Нет активной игры. Начните новую игру!",
-                                    reply_markup=self._get_start_keyboard())
+                                      reply_markup=self._get_start_keyboard())
                 return
 
             bbs_list = logic.get_bbs_list()
@@ -1412,7 +1414,7 @@ class FidoBot:
 
             self.bot.answer_callback_query(call.id)
             self.bot.edit_message_text(conn_msg, call.message.chat.id, call.message.message_id,
-                                     reply_markup=markup, parse_mode='Markdown')
+                                       reply_markup=markup, parse_mode='Markdown')
 
         @self.bot.callback_query_handler(func=lambda call: call.data.startswith('bbsup_'))
         def bbs_upload_callback(call):
@@ -1446,7 +1448,7 @@ class FidoBot:
 
             self.bot.answer_callback_query(call.id)
             self.bot.edit_message_text(response, call.message.chat.id, call.message.message_id,
-                                     parse_mode='Markdown')
+                                       parse_mode='Markdown')
 
         @self.bot.callback_query_handler(func=lambda call: call.data.startswith('bbsdown_'))
         def bbs_download_callback(call):
@@ -1484,7 +1486,7 @@ class FidoBot:
 
             self.bot.answer_callback_query(call.id)
             self.bot.edit_message_text(response, call.message.chat.id, call.message.message_id,
-                                     parse_mode='Markdown')
+                                       parse_mode='Markdown')
 
         @self.bot.callback_query_handler(func=lambda call: call.data.startswith('bbsmsg_'))
         def bbs_messages_callback(call):
@@ -1581,7 +1583,7 @@ class FidoBot:
                 state, logic = self._get_game(user_id)
                 if not state:
                     self.bot.send_message(message.chat.id, "❌ Нет активной игры. Начните новую игру!",
-                                        reply_markup=self._get_start_keyboard())
+                                          reply_markup=self._get_start_keyboard())
                     return
 
                 result = logic.end_day()
@@ -1622,7 +1624,7 @@ class FidoBot:
                 state, _ = self._get_game(user_id)
                 if not state:
                     self.bot.send_message(message.chat.id, "❌ Нет активной игры. Начните новую игру!",
-                                        reply_markup=self._get_start_keyboard())
+                                          reply_markup=self._get_start_keyboard())
                     return
 
                 self._save_game(user_id, state)
@@ -1640,7 +1642,7 @@ class FidoBot:
                 state = self._load_game(user_id)
                 if not state:
                     self.bot.send_message(message.chat.id, "❌ Сохранённая игра не найдена.",
-                                        reply_markup=self._get_start_keyboard())
+                                          reply_markup=self._get_start_keyboard())
                     return
 
                 logic = GameLogic(state)
