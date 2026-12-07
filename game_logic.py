@@ -2281,6 +2281,152 @@ class GameLogic:
 
         return f"📕 Вы уволились с работы: {old_job}{payout_msg}"
 
+    def _rndn(self, x: int) -> int:
+        """C++ random(x) = 0..x-1; x<=0 -> 0 (защита для прямых вызовов)."""
+        return random.randint(0, x - 1) if x > 0 else 0
+
+    def make_proposal(self, i: int) -> str:
+        """Рисковое деловое предложение (C++ proposal(), FIDO.CPP:1250-1310).
+        Триггер — netmail::event (1339): _rnd(skill[i]>>6) && !random(10).
+        case 1 «взлом»: gонорар random(skill[1]*5)+100, d=random(5)+2 дней;
+        case 2 «железо»: gонорар random(4)*10+20, d=1;
+        case 3 «бизнес»: взнос random(skill[3])*5+50, возврат взнос*(2+random(4)),
+        d=random(4)+2.
+        Адаптация бота: yn() в C++ — двухфазно: здесь предложение показывается
+        (state.pending_proposal), ответ — answer_proposal(accept)."""
+        p = self.state.player
+        st = self.state
+        frm = ["Don Carleone", "Vasya Pupkin", "Sergey Mavrodi"][i - 1]
+        pay = 0
+        if i == 1:
+            summ = self._rndn(p.skill[1] * 5) + 100  # C++: random(skill[1]*5)+100
+            d = self._rndn(5) + 2                    # C++: random(5)+2
+            text = (f"Есть деловое предложение для крутого хакера.\n"
+                    f"Надо взломать кой-какую защиту. Плачу ${summ}.")
+        elif i == 2:
+            summ = self._rndn(4) * 10 + 20  # C++: random(4)*10+20
+            d = 1
+            text = f"Я слышал, вы можете компьютер наладить. За ${summ} возьметесь?"
+        else:
+            pay = self._rndn(p.skill[3]) * 5 + 50   # C++: random(skill[3])*5+50
+            summ = pay * (2 + self._rndn(4))        # C++: pay*(2+random(4))
+            d = self._rndn(4) + 2                   # C++: random(4)+2
+            text = (f"Предлагаю выгодный совместный бизнес.\n"
+                    f"Вложив всего ${pay}, вы получите ${summ}!")
+        st.pending_proposal = {"i": i, "summ": summ, "pay": pay, "d": d}
+        return (f"💼 {frm} пишет:\n\n{text}\n\n"
+                f"Вы принимаете предложение? (да/нет)")
+
+    def answer_proposal(self, accept: bool) -> str:
+        """Ответ на предложение (C++ proposal(): yn + исход, FIDO.CPP:1270-1310).
+        Отказ: C++ продолжает цикл i в netmail::event (1339: if (proposal(i))
+        break — при return 0 цикл идёт дальше) — верный перенос: после отказа
+        «крутится» следующее сработавшее предложение (i+1..3).
+        Согласие: Down+=d; money-=pay (1272-1273); «Напряженный труд занял
+        d дней»; while (d) {newday(); d--;} (1276-1278) — в боте d вызовов
+        end_day (каждый уменьшает Down, как C++ newday, FIDO.CPP:2535);
+        затем исход:
+        case 1: random(summ)>skill[1]*2 — провал (гонорара НЕТ, skill-5..0);
+          !_rnd(skill[1]>>7) — «неприятности» (гонорар отрицательный, skill-10..0);
+          иначе успех (skill+0..4) и money+=summ;
+        case 2: !_rnd(skill[2]>>7) — провал (без оплаты); иначе успех
+          (skill+0..4, money+=summ);
+        case 3: random(pay)>skill[3]*2 — «плакали денежки» (взнос потерян);
+          !_rnd(skill[3]>>7) — «честный бизнес...» (summ отрицательный);
+          иначе успех; money+=summ (кроме провала)."""
+        st = self.state
+        pend = st.pending_proposal
+        if not pend:
+            return "❌ Нет активного предложения"
+        p = st.player
+        i = pend["i"]
+
+        if not accept:
+            st.pending_proposal = None
+            frm = ["Don Carleone", "Vasya Pupkin", "Sergey Mavrodi"][i - 1]
+            # C++ 1339: после отказа цикл продолжается по следующим навыкам
+            for j in range(i + 1, 4):
+                if (self._rnd0(p.skill[j] >> 6)
+                        and random.randint(0, 9) == 0):
+                    return (f"🚪 Вы отказались от предложения {frm}.\n\n"
+                            + self.make_proposal(j))
+            return f"🚪 Вы отказались от предложения {frm}."
+
+        st.pending_proposal = None
+        summ, pay, d = pend["summ"], pend["pay"], pend["d"]
+        result = []
+
+        # C++ 1272-1273: Down+=d; you.money-=pay
+        st.Down += d
+        p.money -= pay
+        # C++ 1274-1275: «Напряженный труд занял %d дней...»
+        result.append(f"😓 Напряженный труд занял "
+                      f"{d} {self._plural(d, 'день', 'дня', 'дней')}...")
+
+        # C++ 1276-1278: newdayf=1; while (d) {newday(); d--;}
+        for _ in range(d):
+            if st.game_over:
+                break
+            self.end_day()
+        if st.game_over:
+            return self._game_over_message()
+
+        # Исход (C++ 1281-1305)
+        if i == 1:
+            if self._rndn(summ) > p.skill[1] * 2:
+                # провал: C++ break — гонорар не платят
+                p.skill[1] -= random.randint(0, 4)  # random(5)
+                result.append("🔴 Ничего не вышло. Защита оказалась слишком "
+                              "сложной для вас.\nЭто не пойдет на пользу "
+                              "вашей профессиональной репутации.")
+            else:
+                if not self._rnd0(p.skill[1] >> 7):
+                    result.append(f"🔴 У вас крупные неприятности. Те, чью "
+                                  f"защиту вы ломали, пожелали узнать, кто "
+                                  f"это такой умный, и им это удалось. "
+                                  f"Придется вам заплатить им ${summ}, и "
+                                  f"считайте, что дешево отделались!")
+                    summ = -summ
+                    p.skill[1] -= random.randint(0, 9)  # random(10)
+                else:
+                    p.skill[1] += random.randint(0, 4)  # random(5)
+                    result.append("🟢 Нет такой защиты, которую нельзя "
+                                  "было бы сломать!")
+                p.money += summ
+        elif i == 2:
+            if not self._rnd0(p.skill[2] >> 7):
+                p.skill[2] -= random.randint(0, 4)  # random(5)
+                result.append("🔴 Вам не удалось совладать с железом "
+                              "заказчика.\nЭто не пойдет на пользу вашей "
+                              "профессиональной репутации.")
+            else:
+                p.skill[2] += random.randint(0, 4)  # random(5)
+                result.append("🟢 Не так страшно кривое железо, как кривые "
+                              "руки...\nК счастью, вы этим не страдаете!")
+                p.money += summ
+        else:  # i == 3
+            if self._rndn(pay) > p.skill[3] * 2:
+                # провал: C++ break — возврат потерян
+                p.skill[3] -= random.randint(0, 4)  # random(5)
+                result.append("🔴 Плакали ваши денежки...")
+            else:
+                if not self._rnd0(p.skill[3] >> 7):
+                    result.append(f"🔴 Пора бы знать, что честный бизнес "
+                                  f"таких прибылей не приносит. Те, кого вы "
+                                  f"пытались кинуть, оказались не лохами, и "
+                                  f"теперь вам придется заплатить им "
+                                  f"${summ}!")
+                    summ = -summ
+                    p.skill[3] -= random.randint(0, 9)  # random(10)
+                else:
+                    p.skill[3] += random.randint(0, 4)  # random(5)
+                    result.append("🟢 Дело было рискованным, но риск себя "
+                                  "оправдал.")
+                p.money += summ
+
+        result.append(f"💰 Деньги: ${p.money}")
+        return "\n".join(result)
+
     def check_army_draft(self) -> str:
         """Проверка автоматического призыва в январе/июне"""
         p = self.state.player

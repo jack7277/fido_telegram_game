@@ -531,6 +531,9 @@ class GameState:
         self.last_vircheck = Date(1, 1, 1980)  # lstscn: дата последней проверки AV
         self.game_over = None  # None — игра идёт; иначе причина конца
         self.pending_exam = None  # экзамен на статус: {"type": ..., данные}
+        # Рисковое предложение из NETMAIL (C++ proposal(), FIDO.CPP:1250):
+        # {"i": 1-3, "summ": гонорар, "pay": взнос, "d": дней работы}
+        self.pending_proposal = None
         self.worked_today = False  # работа уже выполнена сегодня (C++ worktime
         # выполняется автоматически каждый день; кнопка «Работа» — адаптация)
         # Статистика для финального текста (C++ final(), FIDO.CPP:872-889):
@@ -627,7 +630,7 @@ CITIES = [
     {"name": "Krasnodar", "prefix": "KR."},
     {"name": "Krasnoyarsk", "prefix": "KRS."},
     {"name": "Lugansk", "prefix": "LUG."},
-    {"name": "Nizhny Novgorod", "prefix": "NN."},
+    {"name": "Nizhny Tagil", "prefix": "NT."},  # C++: {"Нижний Тагил","NT."}
     {"name": "Novokuznetsk", "prefix": "NKZ."},
     {"name": "Novosibirsk", "prefix": "NSK."},
     {"name": "Perm", "prefix": "PERM."},
@@ -636,9 +639,10 @@ CITIES = [
     {"name": "Tomsk", "prefix": "TSK."},
     {"name": "Ufa", "prefix": "UFA."},
     {"name": "Kharkov", "prefix": "KHARKOV."},
-    {"name": "Chelyabinsk", "prefix": "CHEL."},
-    {"name": "Dzerzhinsk", "prefix": "DZR."}
+    {"name": "Chelyabinsk", "prefix": "CHEL."}
 ]
+# 22 города — точно по C++ cities[] (FIDO.CPP:131-173). Поля C++ frnds/fr
+# нигде не используются (мёртвые) — не перенесены.
 
 
 # Банк вопросов экзамена "User -> Point" (C++ qstns[], FIDO.CPP:202-230).

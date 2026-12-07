@@ -282,6 +282,27 @@ class FidoBot:
         def exam_button(message):
             exam_command(message)
 
+        # === Рисковое предложение из NETMAIL (C++ proposal(), FIDO.CPP:1250) ===
+        def _is_proposal_answer(m):
+            """«да/нет» на предложение — только когда оно реально активно."""
+            if not m.text or not m.from_user:
+                return False
+            if m.text.strip().lower() not in ("да", "нет", "yes", "no"):
+                return False
+            try:
+                state, _ = self._get_game(m.from_user.id)
+            except Exception:
+                return False
+            return bool(state and state.pending_proposal)
+
+        @self.bot.message_handler(func=_is_proposal_answer)
+        def proposal_answer(message):
+            user_id = message.from_user.id
+            state, logic = self._get_game(user_id)
+            accept = message.text.strip().lower() in ("да", "yes")
+            result = logic.answer_proposal(accept)
+            self.bot.send_message(message.chat.id, result)
+
         @self.bot.message_handler(commands=['new'])
         def new_game_command(message):
             user_id = message.from_user.id

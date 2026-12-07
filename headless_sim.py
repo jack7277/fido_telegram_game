@@ -1647,6 +1647,196 @@ def probe_final_counters():
         warn("Статистики в концовке нет", msg[-220:])
 
 
+def probe_proposal():
+    print("\n=== 4.28 Рисковое предложение (C++ proposal(), 1250-1310) ===")
+    st, lg = new_game(48)
+    p = st.player
+    p.skill[1] = p.skill[3] = 64  # для предсказуемых диапазонов
+
+    # 1. Диапазоны параметров (формулы C++ 1256-1268)
+    bad = None
+    for _ in range(200):
+        lg.make_proposal(1)
+        pend = st.pending_proposal
+        # summ=random(64*5)+100 в [100,419]; d=random(5)+2 в [2,6]
+        if not (100 <= pend["summ"] <= 419 and 2 <= pend["d"] <= 6
+                and pend["pay"] == 0):
+            bad = ("case1", dict(pend))
+    if bad is None:
+        lg.make_proposal(2)
+        pend2 = st.pending_proposal
+        # summ=random(4)*10+20 в [20,50]; d=1
+        if not (20 <= pend2["summ"] <= 50 and pend2["d"] == 1):
+            bad = ("case2", dict(pend2))
+    if bad is None:
+        for _ in range(200):
+            lg.make_proposal(3)
+            pend3 = st.pending_proposal
+            # pay=random(64)*5+50 в [50,365]; summ=pay*(2..5); d в [2,6]
+            summ_ok = (pend3["summ"] % pend3["pay"] == 0
+                       and 2 * pend3["pay"] <= pend3["summ"]
+                       <= 5 * pend3["pay"])
+            if not (50 <= pend3["pay"] <= 365 and 2 <= pend3["d"] <= 6
+                    and summ_ok):
+                bad = ("case3", dict(pend3))
+    if bad is None:
+        ok("Параметры предложений в диапазонах C++ (1256-1268)")
+    else:
+        warn("Параметры предложения вне диапазона", str(bad))
+    st.pending_proposal = None
+
+    # 2. Отказ: pending очищен, дни/деньги не тронуты (низкие навыки —
+    #    последующих триггеров нет: C++ 1339 цикл)
+    p.skill = [0, 0, 0, 0]
+    lg.make_proposal(1)
+    d0 = st.D.days()
+    m0 = p.money
+    res = lg.answer_proposal(False)
+    if st.pending_proposal is None and st.D.days() == d0 and p.money == m0 \
+            and "отказались" in res:
+        ok("Отказ предложения: без последствий (C++ return 0)")
+    else:
+        warn("Отказ предложения дал последствия", res[:100])
+
+    # 3. Case 2 «железо», d=1: успех при !_rnd(skill[2]>>7)==false.
+    #    skill[2]=1024 -> >>7=8 -> P(успех)=7/8. Down+=1, затем end_day
+    #    уменьшает Down (C++ newday, 2535) -> после ответа Down=0.
+    st2, lg2 = new_game(49)
+    p2 = st2.player
+    p2.skill[2] = 1024
+    # Перехват вывода end_day: отличаем «чистое» уменьшение Down от событийных
+    # прибавок (Новый год Down++, поломка Down+=k — в C++ то же самое:
+    # newday уменьшает Down на 1 в конце, FIDO.CPP:2535)
+    captured = []
+    orig_end = lg2.end_day
+
+    def spy_end(*a, **k):
+        r = orig_end(*a, **k)
+        captured.append(str(r))
+        return r
+
+    lg2.end_day = spy_end
+    gains = fails = bad_days = bad_down = 0
+    n = 400
+    for _ in range(n):
+        # Стабилизация: без денег/настроения/призыва end_day не даст game_over;
+        # skill сбрасывается — успехи его повышают, а P(успех) зависит от >>7
+        p2.money = 10 ** 6
+        p2.mood = 100
+        p2.army = 0
+        p2.skill[2] = 1024
+        lg2.make_proposal(2)
+        summ = st2.pending_proposal["summ"]
+        d0 = st2.D.days()
+        dn0 = st2.Down
+        captured.clear()
+        res = lg2.answer_proposal(True)
+        if st2.D.days() != d0 + 1:
+            bad_days += 1
+        # Учёт Down: ответ добавил d, каждый end_day вычел 1; события
+        # (Новый год/поломка) только прибавляют -> Down_after >= dn0,
+        # равенство — если событий не было
+        dirty = any(("даун" in c) or ("Новым годом" in c) for c in captured)
+        if st2.Down < dn0 or (not dirty and st2.Down != dn0):
+            bad_down += 1
+        if "кривое железо" in res:
+            gains += 1
+        elif "не удалось совладать" in res:
+            fails += 1
+    if bad_days == 0 and bad_down == 0 and 0.80 * n <= gains <= 0.95 * n \
+            and gains + fails == n:
+        ok("Case 2: P(успех)=7/8 при skill=1024, d=1 день, учёт Down верен",
+           f"успех {gains}/{n} (ожид. {7 * n // 8}), провал {fails}/{n}")
+    else:
+        warn("Case 2 не совпал",
+             f"gains={gains}, fails={fails}, bad_days={bad_days}, "
+             f"bad_down={bad_down}")
+
+    # 4. Case 3 «бизнес»: согласование текста и изменения skill[3]:
+    #    «Плакали» -> провал (skill -0..4, взнос потерян);
+    #    «честный бизнес» -> неприятности (skill -0..9, summ отрицателен);
+    #    «риск себя оправдал» -> успех (skill +0..4).
+    st3, lg3 = new_game(50)
+    p3 = st3.player
+    bad3 = None
+    counts = {"fail": 0, "trouble": 0, "win": 0}
+    for _ in range(300):
+        # Стабилизация (см. case 2): до 1800 end_day в цикле; skill=1024 даёт
+        # все три исхода: провал ~25% (random(pay)>2048), неприятности 1/8,
+        # успех 7/8 от оставшихся
+        p3.money = 10 ** 6
+        p3.mood = 100
+        p3.army = 0
+        p3.skill[3] = 1024
+        lg3.make_proposal(3)
+        pend = dict(st3.pending_proposal)
+        d0 = st3.D.days()
+        s0 = p3.skill[3]
+        res = lg3.answer_proposal(True)
+        if st3.D.days() != d0 + pend["d"]:
+            bad3 = ("дни", pend["d"], st3.D.days() - d0)
+            break
+        if st3.Down < 0:
+            bad3 = ("Down", st3.Down)
+            break
+        ds = p3.skill[3] - s0
+        # end_day мог дополнительно деградировать навык на 1 (1/20 дней,
+        # C++ newday 2306-2309) — учитываем в границах
+        dmax = pend["d"]
+        if "Плакали" in res:
+            counts["fail"] += 1
+            if not (-4 - dmax <= ds <= 0):
+                bad3 = ("провал skill", ds)
+                break
+        elif "честный бизнес" in res:
+            counts["trouble"] += 1
+            if not (-9 - dmax <= ds <= 0):
+                bad3 = ("неприятности skill", ds)
+                break
+        elif "риск себя оправдал" in res:
+            counts["win"] += 1
+            if not (-dmax <= ds <= 4):
+                bad3 = ("успех skill", ds)
+                break
+        else:
+            bad3 = ("нет исхода", res[:80])
+            break
+    if bad3 is None and sum(counts.values()) == 300 \
+            and min(counts.values()) > 0:
+        ok("Case 3: все три исхода (провал/неприятности/успех), d дней",
+           f"провал {counts['fail']}, неприятности {counts['trouble']}, "
+           f"успех {counts['win']} из 300")
+    else:
+        warn("Case 3 не совпал", str(bad3))
+
+    # 5. Триггер через NETMAIL event (C++ 1339): высокий навык ->
+    #    предложение активно; нулевые навыки -> нет (регрессия отсутствовавшего
+    #    make_proposal: раньше здесь был AttributeError)
+    st4, lg4 = new_game(51)
+    p4 = st4.player
+    p4.skill[1] = 4096
+    st4.Style = 3
+    found = False
+    for _ in range(60):
+        st4.pending_proposal = None
+        st4.echoes[0].event(lg4)
+        if st4.pending_proposal:
+            found = True
+            break
+    if found:
+        ok("Триггер netmail::event (C++ 1339): предложение появляется")
+    else:
+        warn("Триггер не сработал за 60 попыток", "")
+    st5, lg5 = new_game(52)
+    st5.player.skill = [0, 0, 0, 0]
+    st5.Style = 1
+    st5.echoes[0].event(lg5)
+    if st5.pending_proposal is None:
+        ok("Нулевые навыки: proposal не триггерится (_rnd(0)=0), без краша")
+    else:
+        warn("Proposal триггернул при skill=0", "")
+
+
 # ---------------------------------------------------------------------------
 # main
 # ---------------------------------------------------------------------------
@@ -1692,6 +1882,7 @@ def main():
     probe_economic_crisis()
     probe_upgrade_equipment()
     probe_final_counters()
+    probe_proposal()
 
     print("\n" + "=" * 72)
     print(f"ИТОГ: OK={PASS}  FAIL={FAIL}  WARN={WARN}")

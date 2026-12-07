@@ -271,11 +271,20 @@ class TestConstants:
 
     def test_cities(self):
         """Тест списка городов"""
-        assert len(CITIES) >= 10
+        # Точный паритет с C++ cities[] (FIDO.CPP:131-173): 22 города
+        assert len(CITIES) == 22
         assert CITIES[0]["name"] == "Moscow"
         assert CITIES[0]["prefix"] == "MO."
         assert CITIES[1]["name"] == "Saint Petersburg"
         assert CITIES[1]["prefix"] == "SPB."
+        # C++: {"Нижний Тагил","NT."} — не Нижний Новгород!
+        assert CITIES[12]["name"] == "Nizhny Tagil"
+        assert CITIES[12]["prefix"] == "NT."
+        assert CITIES[21]["name"] == "Chelyabinsk"
+        assert CITIES[21]["prefix"] == "CHEL."
+        # Города, которых нет в C++, быть не должно
+        assert not any(c["prefix"] == "DZR." for c in CITIES)
+        assert not any(c["prefix"] == "NN." for c in CITIES)
 
 
 class TestEdgeCases:
