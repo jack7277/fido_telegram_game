@@ -70,10 +70,13 @@ class FidoBot:
         )
         keyboard.add(
             KeyboardButton("📡 Поинты"),
-            KeyboardButton("⚙️ Настройки")
+            KeyboardButton("🎓 Экзамен")
         )
         keyboard.add(
-            KeyboardButton("🌙 Закончить день"),
+            KeyboardButton("⚙️ Настройки"),
+            KeyboardButton("🌙 Закончить день")
+        )
+        keyboard.add(
             KeyboardButton("💾 Сохранить")
         )
         return keyboard
@@ -138,7 +141,11 @@ class FidoBot:
                 "🔧 Улучшения - Купить новое железо\n"
                 "👥 Друзья - Взаимодействие с друзьями\n"
                 "🌙 Закончить день - Завершить текущий день\n"
-                "💾 Сохранить - Сохранить игру\n\n"
+                "💾 Сохранить - Сохранить игру\n"
+                "🎓 Экзамен - Сдать экзамен на следующий статус\n\n"
+                "*Команды:*\n"
+                "/vacation <сумма> - Взятка «проспаться» (даун станции)\n"
+                "/autopilot - Настройки автопилота (займы/ОС/антивирус)\n\n"
                 "*Цель игры:*\n"
                 "Повысить репутацию и статус от User до NC!\n\n"
                 "*Советы:*\n"
@@ -237,6 +244,43 @@ class FidoBot:
             )
 
             self.bot.send_message(message.chat.id, text, reply_markup=markup, parse_mode='Markdown')
+
+        # === Экзамен на повышение статуса (C++ меню 'U' case 4) ===
+        @self.bot.message_handler(commands=['exam'])
+        def exam_command(message):
+            user_id = message.from_user.id
+            state, logic = self._get_game(user_id)
+            if not state:
+                self.bot.send_message(message.chat.id, "❌ Нет активной игры. Используй /new")
+                return
+            result = logic.check_status_upgrade()
+            self.bot.send_message(message.chat.id,
+                                  result or "❌ Сейчас повышение статуса недоступно")
+
+        def _is_exam_answer(m):
+            """Число-ответ на экзамен: только когда экзамен реально начат."""
+            if not m.text or not m.from_user:
+                return False
+            tokens = m.text.split()
+            if not tokens or not all(t.lstrip('-').isdigit() for t in tokens):
+                return False
+            try:
+                state, _ = self._get_game(m.from_user.id)
+            except Exception:
+                return False
+            return bool(state and state.pending_exam)
+
+        @self.bot.message_handler(func=_is_exam_answer)
+        def exam_answer(message):
+            user_id = message.from_user.id
+            state, logic = self._get_game(user_id)
+            answers = message.text.split()
+            result = logic.check_status_upgrade(answers)
+            self.bot.send_message(message.chat.id, result or "❌ Что-то пошло не так")
+
+        @self.bot.message_handler(func=lambda m: m.text in ["🎓 Экзамен"])
+        def exam_button(message):
+            exam_command(message)
 
         @self.bot.message_handler(commands=['new'])
         def new_game_command(message):
@@ -508,6 +552,55 @@ class FidoBot:
                 return
 
             result = logic.entertainment()
+            self.bot.send_message(message.chat.id, result)
+
+        @self.bot.message_handler(commands=['vacation'])
+        def vacation_command(message):
+            """/vacation <сумма> — взятка «проспаться» (C++ меню 'T' case 2)."""
+            parts = (message.text or "").split()
+            if len(parts) < 2 or not parts[1].lstrip('-').isdigit():
+                self.bot.send_message(
+                    message.chat.id,
+                    "Использование: /vacation <сумма>\n\n"
+                    "Взятка «проспаться» (5-999$): чем больше платишь,\n"
+                    "тем дольше станция в дауне, но лучше настроение.\n"
+                    "⚠️ Если дней дауна > 4 — потеряешь работу!")
+                return
+            user_id = message.from_user.id
+            state, logic = self._get_game(user_id)
+            if not state:
+                self.bot.send_message(message.chat.id,
+                                      "❌ Нет активной игры. Начните новую игру!",
+                                      reply_markup=self._get_start_keyboard())
+                return
+            result = logic.vacation_bribe(int(parts[1]))
+            self.bot.send_message(message.chat.id, result)
+
+        @self.bot.message_handler(commands=['autopilot'])
+        def autopilot_command(message):
+            """/autopilot — показать; /autopilot <0-3> <значение> — задать."""
+            user_id = message.from_user.id
+            state, logic = self._get_game(user_id)
+            if not state:
+                self.bot.send_message(message.chat.id,
+                                      "❌ Нет активной игры. Начните новую игру!",
+                                      reply_markup=self._get_start_keyboard())
+                return
+            parts = (message.text or "").split()
+            if len(parts) >= 3 and parts[1].isdigit() and parts[2].lstrip('-').isdigit():
+                slot, value = int(parts[1]), int(parts[2])
+                result = logic.set_autopilot(slot, value)
+            else:
+                info = logic.get_autopilot()
+                lines = ["⚙️ *Автопилот* (C++ меню 'T'):\n"]
+                for s in info["slots"]:
+                    lines.append(f"{s['name']}: {s['value_name']} "
+                                 f"(задать: /autopilot {info['slots'].index(s)} 0|1|2)")
+                lines.append(f"Антивирус: каждые {info['antivirus_days']} дн. "
+                             f"(0 — выкл; задать: /autopilot 3 <дни>)")
+                self.bot.send_message(message.chat.id, "\n".join(lines),
+                                      parse_mode='Markdown')
+                return
             self.bot.send_message(message.chat.id, result)
 
         @self.bot.message_handler(commands=['upgrade'])
@@ -1621,14 +1714,16 @@ class FidoBot:
             user_id = message.from_user.id
             try:
                 logger.info(f"User {user_id} executed /save")
-                state, _ = self._get_game(user_id)
+                state, logic = self._get_game(user_id)
                 if not state:
                     self.bot.send_message(message.chat.id, "❌ Нет активной игры. Начните новую игру!",
                                           reply_markup=self._get_start_keyboard())
                     return
 
+                # C++ G/W: явное сохранение не в воскресенье — штраф репутации
+                penalty_msg = logic.save_penalty()
                 self._save_game(user_id, state)
-                self.bot.send_message(message.chat.id, "💾 Игра сохранена!")
+                self.bot.send_message(message.chat.id, f"💾 Игра сохранена!\n{penalty_msg}")
                 logger.success(f"User {user_id} saved game successfully")
             except Exception as e:
                 logger.exception(f"Error in /save handler for user {user_id}: {e}")

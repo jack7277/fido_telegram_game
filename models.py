@@ -137,6 +137,47 @@ class Date:
     def __str__(self):
         return f"{self.day():02d}.{self.month():02d}.{self.year()}"
 
+    # Сравнение дат (в C++ date==date сравнивает упакованное слово;
+    # для корректных дат порядок слов == хронологический порядок)
+    def __eq__(self, other):
+        if isinstance(other, Date):
+            return self.days() == other.days()
+        return NotImplemented
+
+    def __ne__(self, other):
+        if isinstance(other, Date):
+            return self.days() != other.days()
+        return NotImplemented
+
+    def __lt__(self, other):
+        if isinstance(other, Date):
+            return self.days() < other.days()
+        return NotImplemented
+
+    def __le__(self, other):
+        if isinstance(other, Date):
+            return self.days() <= other.days()
+        return NotImplemented
+
+    def __gt__(self, other):
+        if isinstance(other, Date):
+            return self.days() > other.days()
+        return NotImplemented
+
+    def __ge__(self, other):
+        if isinstance(other, Date):
+            return self.days() >= other.days()
+        return NotImplemented
+
+    def __hash__(self):
+        return hash(self.days())
+
+    def clone(self) -> "Date":
+        """Независимая копия даты (в C++ присваивание date копирует слово)"""
+        result = Date.__new__(Date)
+        result.Date = self.Date
+        return result
+
 
 class Person:
     """Персонаж игрока"""
@@ -173,8 +214,9 @@ class Person:
         self.points = 0
         self.friends = 0
         self.antiv = 0  # Нет антивируса по умолчанию (устанавливается при покупке)
-        self.wdate = Date()
-        self.grad = Date()
+        # "Дата не установлена" — ранняя эпоха (в C++ это нулевое слово даты)
+        self.wdate = Date(1, 1, 1980)
+        self.grad = Date(1, 1, 1980)
         self.tries = 0
         self.army = 2  # 3=призывник, 1=студент, 2=временная_отсрочка, 0=постоянная
         self.intens = 100
@@ -211,25 +253,65 @@ class Echo:
         self.msg = 0
         self.newm = 0
         self.new1 = 0
-        self.dl = Date()
+        self.dl = Date(1, 1, 1980)  # "не установлена" (в C++ — нулевое слово даты)
         self.plus = 0
         self.traf = 20
         self.trafk = 0.4
         self.read = 0
         self.izverg = 1.0  # Враждебность модератора
 
-    def event(self, player: Person) -> str:
-        """Обработать события специфичные для эхо"""
+    def event(self, lg) -> str:
+        """Событие при чтении эхо (C++ echo::event, FIDO.CPP:273 — базовый пустой).
+        lg — GameLogic (даёт доступ к chrep/chmood/incsoft/состоянию игры).
+        Возвращает строку-сообщение ("" — события не было)."""
         return ""
 
 
-# Специфичные типы эхо
+# Специфичные типы эхо.
+# Значения конструкторов — точно по C++ (FIDO.CPP:363-450).
+# События event() — точный перенос C++ netmail::event (1328-1341),
+# local::event (1343-1351), point::event (1353-1365), ruanekdot (1367-1371),
+# job (1373-1377), vcool (1379-1405), fecho (1407-1419), exch (1421-1423),
+# bllog (1425-1427), hardw (1429-1431), softw (1433-1435).
+
+
 class NetmailEcho(Echo):
     def __init__(self):
         super().__init__("NETMAIL")
         self.izverg = 0
         self.traf = 0
         self.trafk = 0.7
+
+    def event(self, lg) -> str:
+        """C++ netmail::event: трафик зависит от Style; при read-only (Style=0)
+        трафик уходит в 0; настроение ~ трафик; флейм может отнять друга,
+        активный стиль — иногда добавить; при высоком навыке — рискованное
+        предложение (proposal)."""
+        st = lg.state
+        p = st.player
+        self.traf += lg._rnd0(st.Style * 3) - 2
+        if self.traf < 0:
+            self.traf = 0
+        # C++: traf *= Style/float(1.5+_rnd(Style*2)/4.0) — при Style=0 трафик=0
+        self.traf = int(self.traf * st.Style / (1.5 + lg._rnd0(st.Style * 2) / 4.0))
+        while self.traf > 0 and lg.calculate_echo_time(0) > 24 * 60:
+            self.traf //= 2
+        lg.chmood(lg._rnd0(self.traf) >> 2)
+        if st.Style == 3:
+            # флейм: 1/20 потерять друга
+            if random.randint(0, 19) == 0:
+                p.friends -= 1
+                if p.friends < 0:
+                    p.friends = 0
+        else:
+            # C++: friends += (random(Style+1) && !random(16))
+            if st.Style > 0 and lg._rnd0(st.Style + 1) and random.randint(0, 15) == 0:
+                p.friends += 1
+        # рискованные предложения: 1/10 при навыке > 64*2^k
+        for i in (1, 2, 3):
+            if lg._rnd0(p.skill[i] >> 6) and random.randint(0, 9) == 0:
+                return lg.make_proposal(i)
+        return ""
 
 
 class LocalEcho(Echo):
@@ -239,21 +321,71 @@ class LocalEcho(Echo):
         self.traf = 10
         self.trafk = 0.5
 
+    def event(self, lg) -> str:
+        """C++ local::event: трафик ~ стиль и статус; для Node+ при
+        read-only/флейме трафик падает; настроение ~ трафик/8."""
+        st = lg.state
+        p = st.player
+        self.traf += lg._rnd0(st.Style * 2) + lg._rnd0(5) - 2
+        if p.status > 1 and (st.Style == 3 or st.Style == 0):
+            self.traf = int(self.traf * (5.0 - st.Style + random.randint(0, 4)) / 10)
+        if self.traf < 0:
+            self.traf = 0
+        # (в оригинале echtime(0) — нетмэйл, фактически no-op; используем своё эхо)
+        while self.traf > 0 and lg.calculate_echo_time(1) > 24 * 60:
+            self.traf //= 2
+        lg.chmood(lg._rnd0(self.traf) >> 3)
+        return ""
+
 
 class PointEcho(Echo):
     def __init__(self):
         super().__init__("*POINT")
         self.traf = 15
 
+    def event(self, lg) -> str:
+        """C++ point::event: набор поинтов (1/3), репутация за прирост,
+        трафик локалки пропорционален поинтам."""
+        st = lg.state
+        p = st.player
+        if p.points < st.maxpnt and random.randint(0, 2) == 0:
+            d = p.points
+            p.points += random.randint(0, 3)
+            if p.points >= st.maxpnt:
+                p.points = st.maxpnt
+                st.maxpnt = 0
+            lg.chrep((p.points - d) * (4 + random.randint(0, 1)))
+            local = st.echoes[1]
+            if d:
+                local.traf = int(local.traf * p.points / d)
+            else:
+                local.traf += random.randint(0, 4) * p.points
+            return (f"📡 Поинты: +{p.points - d} (всего {p.points})")
+        return ""
+
 
 class ExchEcho(Echo):
     def __init__(self):
         super().__init__("PVT.EXCH.COMPUTER")
 
+    def event(self, lg) -> str:
+        """C++ exch::event: 1/8 — коммерческий навык +1."""
+        if random.randint(0, 7) == 0:
+            lg.state.player.skill[3] += 1
+            return "📈 +1 к коммерческому навыку"
+        return ""
+
 
 class BllogEcho(Echo):
     def __init__(self):
         super().__init__("PVT.EXCH.BLACK.LOG")
+
+    def event(self, lg) -> str:
+        """C++ bllog::event: 1/8 — коммерческий навык +1."""
+        if random.randint(0, 7) == 0:
+            lg.state.player.skill[3] += 1
+            return "📈 +1 к коммерческому навыку"
+        return ""
 
 
 class RuanekdotEcho(Echo):
@@ -263,6 +395,11 @@ class RuanekdotEcho(Echo):
         self.traf = 70
         self.trafk = 0.5
 
+    def event(self, lg) -> str:
+        """C++ ruanekdot::event: настроение +0..2."""
+        lg.chmood(random.randint(0, 2))
+        return ""
+
 
 class JobEcho(Echo):
     def __init__(self):
@@ -270,6 +407,11 @@ class JobEcho(Echo):
         self.izverg = 2.0
         self.traf = 35
         self.trafk = 0.2
+
+    def event(self, lg) -> str:
+        """C++ job::event: joffer() в оригинале закомментирован — событие
+        ничего видимого не делает (вакансии — через отдельное меню/команду)."""
+        return ""
 
 
 class VcoolEcho(Echo):
@@ -279,6 +421,36 @@ class VcoolEcho(Echo):
         self.traf = 45
         self.trafk = 0.45
 
+    def event(self, lg) -> str:
+        """C++ vcool::event: 1/20 или репутация<0 — ничего; иначе:
+        повышение зарплаты (нужна работа), экономия рабочего времени
+        или деньги."""
+        st = lg.state
+        p = st.player
+        if random.randint(0, 19) == 0 or p.reput < 0:
+            return ""
+        case = random.randint(0, 4)
+        if case == 0:
+            if not p.wprof:
+                return ""
+            k = (lg._rnd0(p.reput >> 2) // 10) * 10
+            if not k:
+                k = 5
+            p.income += k
+            return f"💡 VERY.COOL: начальник оценил — прибавка ${k}/мес!"
+        elif case == 1:
+            if p.ftime < 5 * 60:
+                k = (random.randint(0, 2) + 1) * 10
+                if k < p.wtime - 60:
+                    p.ftime += k
+                    p.wtime -= k
+                    return f"💡 VERY.COOL: экономия {k} мин рабочего времени!"
+            return ""
+        else:
+            k = lg._rnd0(p.reput_() >> 3) + 1
+            p.money += k
+            return f"💡 VERY.COOL: нашли ${k}!"
+
 
 class HardwEcho(Echo):
     def __init__(self):
@@ -286,12 +458,26 @@ class HardwEcho(Echo):
         self.traf = 100
         self.trafk = 0.4
 
+    def event(self, lg) -> str:
+        """C++ hardw::event: 1/3 — железячный навык +1."""
+        if random.randint(0, 2) == 0:
+            lg.state.player.skill[2] += 1
+            return "🔧 +1 к железячному навыку"
+        return ""
+
 
 class SoftwEcho(Echo):
     def __init__(self):
         super().__init__("SU.SOFTW")
         self.traf = 100
         self.trafk = 0.4
+
+    def event(self, lg) -> str:
+        """C++ softw::event: 1/3 — программерский навык +1."""
+        if random.randint(0, 2) == 0:
+            lg.state.player.skill[1] += 1
+            return "💻 +1 к программерскому навыку"
+        return ""
 
 
 class FechoEcho(Echo):
@@ -301,12 +487,32 @@ class FechoEcho(Echo):
         self.traf = 1024
         self.trafk = 0.01
 
+    def event(self, lg) -> str:
+        """C++ fecho::event: 1/5 — приток софта (32..1054K) с шансом вируса
+        и 1/5 — нового антивируса."""
+        st = lg.state
+        p = st.player
+        if random.randint(0, 4) != 0:
+            return ""
+        l = random.randint(32, 1024 + 31)  # C++: random(1024)+32
+        l = lg.incsoft(l)
+        if l > 0 and random.randrange(l) < (l >> 5):
+            p.virus += 1
+        if random.randint(0, 4) == 0:
+            p.antiv = st.D.clone()
+            lg.chmood(1)
+            return f"💾 Файлэха: +{l}K софта и новый антивирус!"
+        return f"💾 Файлэха: загружено +{l}K софта"
+
 
 class GameState:
     """Глобальное состояние игры"""
     def __init__(self):
-        self.D = Date()  # Текущая дата
-        self.SD = Date()  # Дата начала игры
+        # Дефолт — маркер эпохи, реальную дату старта ставит new_game()
+        # (раньше тут было Date() = реальные «сегодня», что ломало
+        #  проверку конца месяца D.day()==SD.day() вне полной игры)
+        self.D = Date(1, 1, 1980)
+        self.SD = Date(1, 1, 1980)
         self.Time = 20 * 60  # Минут в день
         self.Down = 0
         self.City = 0
@@ -322,6 +528,19 @@ class GameState:
         self.BBSf = 0  # Флаг "сейчас на BBS"
         self.pending_military_office = False  # Флаг ожидания ответа на повестку
         self.job_offers = {}  # Предложения работы для пользователей
+        self.last_vircheck = Date(1, 1, 1980)  # lstscn: дата последней проверки AV
+        self.game_over = None  # None — игра идёт; иначе причина конца
+        self.pending_exam = None  # экзамен на статус: {"type": ..., данные}
+        self.worked_today = False  # работа уже выполнена сегодня (C++ worktime
+        # выполняется автоматически каждый день; кнопка «Работа» — адаптация)
+        # Статистика для финального текста (C++ final(), FIDO.CPP:872-889):
+        # на геймплей не влияет — только концовки NC-победы и спец-предложений
+        self.pluses = 0       # C++ pluses: [+] от модераторов за игру
+        self.new_modems = 0   # C++ newm: сменено модемов
+        self.new_comps = 0    # C++ newc: сменено компьютеров
+        self.new_hds = 0      # C++ newh: сменено HDD (в C++ мёртвый счётчик —
+        # только инкремент в buyhd, в текст final() не попадает)
+        self.alltime = 0      # C++ alltime: чистое время на почту/BBS/чтение (мин)
 
     def init_echoes(self):
         """Инициализировать эхоконференции"""
@@ -419,6 +638,57 @@ CITIES = [
     {"name": "Kharkov", "prefix": "KHARKOV."},
     {"name": "Chelyabinsk", "prefix": "CHEL."},
     {"name": "Dzerzhinsk", "prefix": "DZR."}
+]
+
+
+# Банк вопросов экзамена "User -> Point" (C++ qstns[], FIDO.CPP:202-230).
+# Формат: (вопрос, [3 варианта], индекс правильного)
+POINT_EXAM_QUESTIONS = [
+    ("Каково время ZMH зоны 2?",
+     ["2:30 - 3:30 UTC", "3:30 - 4:30 UTC", "5:30-6:30 московского времени"], 0),
+    ("Что обязан делать нод?",
+     ["Набирать поинтов", "Поддерживать ZMH", "Раздавать файлэхи"], 1),
+    ("Что означают цифры 5020 в адресе 2:5020/1402?",
+     ["Номер зоны", "Номер статьи УК", "Номер сети"], 2),
+    ("Вправе ли нод просматривать нетмэйл, идущий\nчерез его узел?",
+     ["Да", "Нет", "Не только просматривать, но и изменять"], 0),
+    ("Для чего предназначен ZMH?",
+     ["Для работы ББС", "Для пересылки нетмэйла", "Для отдыха сисопа"], 1),
+    ("Какова плата за подключение к ФИДО?",
+     ["$50", "3 бутылки пива", "Подключение бесплатное"], 2),
+    ("Кто осуществляет управление сетью?",
+     ["Координатор", "Администратор", "Модератор"], 0),
+    ("Каким образом получает должность Координатор\nЗоны?",
+     ["Жеребьевкой", "Голосованием", "По наследству"], 1),
+    ("При возникновении конфликта с другим сисопом\nпервым делом надо:",
+     ["Подать жалобу сетевому координатору", "Подать в суд",
+      "Попытаться решить конфликт нетмэйлом"], 2),
+]
+
+# Чек-лист "требования нода" для экзамена "Point -> Node" (C++ ndreq[],
+# FIDO.CPP:237-259). Формат: (пункт, обязательно ли указать).
+NODE_CHECKLIST = [
+    ("Ваше имя", True),
+    ("Возраст", False),
+    ("Пол", False),
+    ("Семейное положение", False),
+    ("Город и страна, где расположена стация", True),
+    ("Домашний адрес", False),
+    ("Номер голосового телефона", True),
+    ("Место работы", False),
+    ("Годовой доход", False),
+    ("Образование", False),
+    ("Номер модемного телефона", True),
+    ("Название вашей станции", True),
+    ("Ваш компьютер", False),
+    ("Ваш модем", True),
+    ("Стаж работы с компьютером", False),
+    ("Время работы вашей станции", True),
+    ("Национальность", False),
+    ("Партийная принадлежность", False),
+    ("BPS вашего модема", True),
+    ("Каким мэйлером пользуетесь", True),
+    ("Привлекались ли к уголовной ответственности", False),
 ]
 
 

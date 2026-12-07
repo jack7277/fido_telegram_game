@@ -7,7 +7,9 @@ from typing import List, Tuple, Optional
 from loguru import logger
 from models import (Person, GameState, Echo, BBS, Date, STATUS_NAMES,
                     PROF_NAMES, MODEM_SPEEDS, COMPUTERS, HDD_SIZES,
-                    MODEM_PRICES, COMP_PRICES, HDD_PRICES, OS_INFO, studper, random_choice)
+                    MODEM_PRICES, COMP_PRICES, HDD_PRICES, OS_INFO, OS_NAMES,
+                    POINT_EXAM_QUESTIONS, NODE_CHECKLIST,
+                    studper, random_choice)
 
 
 class GameLogic:
@@ -16,16 +18,264 @@ class GameLogic:
     def __init__(self, state: GameState):
         self.state = state
 
-    def new_game(self, player_name: str, city_idx: int = 0, stable: bool = True):
-        """Start a new game"""
+    # ------------------------------------------------------------------
+    # Базовые механизмы из оригинала (FIDO.CPP)
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _rnd0(x) -> int:
+        """C++ _rnd(x) (FIDO.CPP:21): ((dword)rand()*x)/(RAND_MAX+1) —
+        0..ceil(x)-1 для x>0, иначе 0."""
+        import math
+        n = int(math.ceil(x)) if x and x > 0 else 0
+        return random.randrange(n) if n > 0 else 0
+
+    @staticmethod
+    def lrandom(x: int) -> int:
+        """C++ lrandom(x) (FIDO.CPP:22): большое число по модулю x — 0..x-1."""
+        return random.randrange(int(x)) if x and x > 0 else 0
+
+    def _signed_rnd(self, x: int) -> int:
+        """C++ random_(x) (FIDO.CPP:24): x<0 ? -_rnd(-x) : _rnd(x)."""
+        if x < 0:
+            return -self._rnd0(-x)
+        return self._rnd0(x)
+
+    @staticmethod
+    def _plural(n: int, one: str, few: str, many: str) -> str:
+        """Русские склонения (аналог C++ end(x, end2))."""
+        n = abs(int(n))
+        if 11 <= n % 100 <= 14:
+            return many
+        if n % 10 == 1:
+            return one
+        if n % 10 in (2, 3, 4):
+            return few
+        return many
+
+    def _final_stats(self) -> str:
+        """Финальная статистика (C++ final(), FIDO.CPP:872-889, текст 875-877):
+        «За это время вы потратили на почту %d сут. %d ч. %d мин. чистого
+        времени, получили %d плюс(ов) в конференциях, сменили %d модем(ов)
+        и %d компьютер(ов).» — показывается только в концовках NC-победы
+        и спец-предложений (вызовы final(): 1196/1201/2898)."""
+        st = self.state
+        days = st.D - st.SD
+        at = st.alltime
+        return (f"\n\nЗа это время вы потратили\n"
+                f"на почту {at // (24 * 60)} сут. {at % (24 * 60) // 60} ч. "
+                f"{at % 60} мин. чистого времени, "
+                f"получили {st.pluses} "
+                f"{self._plural(st.pluses, 'плюс', 'плюса', 'плюсов')} "
+                f"в конференциях, сменили {st.new_modems} "
+                f"{self._plural(st.new_modems, 'модем', 'модема', 'модемов')} "
+                f"и {st.new_comps} "
+                f"{self._plural(st.new_comps, 'компьютер', 'компьютера', 'компьютеров')}.")
+
+    def _game_over_message(self) -> str:
+        """Сообщение о конце игры по state.game_over."""
+        reasons = {
+            "depression": "💀 КОНЕЦ ИГРЫ: Депрессия сломила вас...\n"
+                          "Вы умерли, не пережив все эти невзгоды.",
+            "reput": "💀 КОНЕЦ ИГРЫ: Вы потеряли лицо в сети...\n"
+                     "Репутация упала слишком низко, и сеть вас отвергла.",
+            "collectors": "💀 КОНЕЦ ИГРЫ: Коллекторы добрались до вас...",
+            "ruined": "💀 КОНЕЦ ИГРЫ: Выбили из колеи — и всё...\n"
+                      "Продать все/modem не помогло.",
+            "army": "🪖 ИГРА ОКОНЧЕНА: Вас забрали в армию.",
+            "victory": "🏆 ПОБЕДА! Вы стали NC — Network Coordinator!\n"
+                       "Поздравляем, вы прошли путь от юзера до координатора!",
+            "special_usa": "🌟 КОНЕЦ ИГРЫ: Вы уехали на работу в знаменитую "
+                           "фирму в США ($5000/мес). FIN!",
+            "special_shop": "🌟 КОНЕЦ ИГРЫ: Вы открыли собственную фирму "
+                            "и стали бизнесменом. FIN!",
+        }
+        msg = reasons.get(self.state.game_over,
+                          f"💀 КОНЕЦ ИГРЫ: {self.state.game_over}")
+        # C++ final() со статистикой — только для NC-победы и спец-предложений
+        if self.state.game_over in ("victory", "special_usa", "special_shop"):
+            msg += self._final_stats()
+        return msg
+
+    def chmood(self, dm) -> None:
+        """Изменение настроения (C++ chmood(), FIDO.CPP:1057-1067):
+        настроение < 0 — конец игры; > 150 — обрезается."""
+        p = self.state.player
+        p.mood += int(dm)
+        if p.mood < 0:
+            self.state.game_over = "depression"
+            p.mood = 0
+        elif p.mood > 150:
+            p.mood = 150
+
+    def chrep(self, dr: int, chrp: bool = True) -> None:
+        """Изменение репутации с понижением статуса (C++ chrep(), FIDO.CPP:1069-1103):
+        потолок 1024; Node < 128 → Point (поинты обнуляются);
+        Point < 32 → User (отключение эхо); User < -8 — конец игры."""
+        p = self.state.player
+        st = self.state
+        p.reput += dr
+        if p.reput > 1024:
+            p.reput = 1024
+        elif dr < 0:
+            if p.status == 2 and p.reput < 128:
+                if chrp:
+                    p.status = 1
+                    p.points = 0
+                    st.maxpnt = 0
+                else:
+                    p.reput = 128
+            elif p.status == 1 and p.reput < 32:
+                if chrp:
+                    p.status = 0
+                    # C++: все эхо отключаются, пользовательские — удаляются
+                    for e in st.echoes:
+                        e.stat = 0
+                    if len(st.echoes) > 11:
+                        del st.echoes[11:]
+                    p.moder = 0
+                else:
+                    p.reput = 32
+            elif p.status == 0 and p.reput < -8:
+                if chrp:
+                    st.game_over = "reput"
+                else:
+                    p.reput = -8
+
+    def incsoft(self, ds: int, chrp: bool = True) -> int:
+        """Изменение количества софта с репутацией (C++ incsoft(), FIDO.CPP:1105-1112):
+        ограничение hdspace; репутация ~ ds*status/512.
+        (В C++ soft — dword (беззнаковый); здесь защитный пол 0.)"""
+        p = self.state.player
+        os_size = OS_INFO[p.os]["size"] if 0 <= p.os < len(OS_INFO) else 0
+        if p.soft + os_size + ds > p.hdspace:
+            ds = p.hdspace - p.soft - os_size
+        if p.soft + ds < 0:
+            ds = -p.soft
+        if not ds:
+            return 0
+        self.chrep(int(self._signed_rnd(ds * p.status // 512) / 2), chrp)
+        p.soft += ds
+        return ds
+
+    def _replace_equipment(self, kind: str) -> str:
+        """Замена сломанной техники (C++ buycomp/buymodem/buyhd, FIDO.CPP:1894-1994).
+        Адаптация бота: вместо меню выбора — сразу покупается самая дешёвая
+        доступная модель. Цена ~ база * скидка за торговый навык * надёжность
+        (формула C++); trade-in сломанной техники = 0."""
+        p = self.state.player
+        if kind == "computer":
+            prices, attr, reli_attr = COMP_PRICES, "comp", "creli"
+            names = COMPUTERS
+        elif kind == "modem":
+            prices, attr, reli_attr = MODEM_PRICES, "modem", "mreli"
+            names = [f"{s} bps" for s in MODEM_SPEEDS]
+        else:
+            prices, attr, reli_attr = HDD_PRICES, "hd", "hreli"
+            names = [f"{s}MB" for s in HDD_SIZES]
+        disc = 0.8 if p.skill[3] > 640 else (1.2 - p.skill[3] / 1600.0)
+        best = None
+        for i in range(len(prices)):
+            if prices[i] <= p.money:
+                reli = 24576 + random.randint(0, 8191)
+                price = int(prices[i] * disc * reli / (24576 + random.randint(0, 8191)))
+                if price <= p.money and (best is None or price < best[1]):
+                    best = (i, price, reli)
+        if best is None:
+            # Адаптация бота: в C++ меню покупки ПРИНУДИТЕЛЬНО (сломанную
+            # технику всегда заменяют). Здесь — если не на что купить,
+            # reli сбрасывается к «свежему», чтобы авария не повторялась
+            # ежедневно на сломанной технике.
+            setattr(p, reli_attr, 32767)
+            return "Не на что купить замену — техника остаётся сломанной"
+        i, price, reli = best
+        p.money -= price
+        setattr(p, attr, i)
+        setattr(p, reli_attr, reli)
+        # C++ 1936/1992/2050: buycomp/buymodem/buyhd инкрементируют счётчики
+        # смен техники (статистика для финального текста final())
+        st = self.state
+        if kind == "computer":
+            st.new_comps += 1
+        elif kind == "modem":
+            st.new_modems += 1
+        else:
+            st.new_hds += 1
+        # C++ buycomp: если ОС не подходит новому компу — сброс на MSDOS
+        if kind == "computer" and OS_INFO[p.os]["mincomp"] > p.comp:
+            p.os = 0
+            if p.osreq:
+                p.wdate = self.state.D + 6
+        return f"Куплена замена: {names[i]} за ${price}"
+
+    def wear(self, reli_attr: str) -> bool:
+        """Проверка износа оборудования (C++ wear(), FIDO.CPP:1678-1682):
+        надёжность *= 0.9992; поломка при rand()>reli и редком броске
+        (шанс зависит от прочтения SU.HARDW и железячного навыка)."""
+        p = self.state.player
+        reli = int(getattr(p, reli_attr) * 0.9992)
+        setattr(p, reli_attr, reli)
+        guard = 4 + (4 if self.state.echoes[8].read else 0) + (p.skill[2] >> 4)
+        return (random.randint(0, 32767) > reli and self._rnd0(guard) == 0)
+
+    def readres(self, k: int) -> None:
+        """Репутация/настроение за чтение (C++ readres(), FIDO.CPP:1762-1768).
+        k = (всего сообщений / 40) % 20 за сеанс чтения."""
+        st = self.state
+        p = st.player
+        if st.Style == 3:
+            self.chrep((random.randint(0, 4) - 3) * k)
+            self.chmood(random.randint(0, 5) - 1)
+        elif st.Style == 2:
+            self.chrep(self.lrandom(k + p.moder * 2))
+            self.chmood(self._rnd0(k >> 1))
+        elif st.Style == 1:
+            if k:
+                self.chrep(self._rnd0(p.moder + 2))
+                self.chmood(self._rnd0(2))
+
+    def newinfo(self, echo_idx: int) -> bool:
+        """C++ #define newinfo(i) (FIDO.CPP:1182): read > random(100) —
+        «свежие» чтения эхо."""
+        return self.state.echoes[echo_idx].read > random.randint(0, 99)
+
+    def chktrf(self, traf: int) -> bool:
+        """C++ chktrf (FIDO.CPP:1691-1695): можно ли прочитать такой трафик
+        за 30 минут на своём модеме?"""
+        p = self.state.player
+        bps = MODEM_SPEEDS[p.modem] if 0 <= p.modem < len(MODEM_SPEEDS) else 2400
+        return not (traf * 1024 / (bps / 10) / 60 > 30)
+
+    def echtime1(self, echo) -> int:
+        """C++ echtime1(i,n) (FIDO.CPP:335-339): время чтения n сообщений
+        (n = echo.newm)."""
+        return self.echtime1_echo(echo, echo.newm)
+
+    def new_game(self, player_name: str, city_idx: int = 0, stable: bool = True,
+                 month: int = 1, prof: int = 0):
+        """Start a new game.
+        month — стартовый месяц (1-12, C++ меню "Месяц");
+        prof — стартовая профессия 1-3 (C++ main: навык=10 + бонус:
+        1=программист софт 2048K, 2=железячник компьютер 386DX40, 3=торговец $400)."""
         try:
             logger.info(f"Creating new game for {player_name}, city={city_idx}, stable={stable}")
             self.state.player.name = player_name
             self.state.City = city_idx
             self.state.Stable = 1 if stable else 0
-            self.state.D = Date(1, 1, 1990)
-            self.state.SD = Date(1, 1, 1990)
+            month = max(1, min(12, month))
+            self.state.D = Date(1, month, 1990)
+            self.state.SD = Date(1, month, 1990)
             self.state.Time = 20 * 60
+            # Стартовые бонусы профессии (C++ FIDO.CPP:2620-2626)
+            if prof in (1, 2, 3):
+                p = self.state.player
+                p.skill[prof] = 10
+                if prof == 1:
+                    p.soft = 2048
+                elif prof == 2:
+                    p.comp = 1
+                elif prof == 3:
+                    p.money = 400
             self.state.init_echoes()
             self.state.init_bbses()
             logger.success(f"New game created for {player_name}")
@@ -75,72 +325,117 @@ class GameLogic:
             result.append((echo.name, f"{status_icon}{unread}", echo.stat > 0))
         return result
 
-    def read_echo(self, echo_idx: int) -> str:
-        """Чтение сообщений из эхоконференции"""
-        if echo_idx >= len(self.state.echoes):
+    STYLE_NAMES = ["Только чтение", "Пассивный", "Активный", "Флейм"]
+
+    def set_style(self, style: int) -> str:
+        """Стиль чтения эхо (C++ меню 'E' case 4, FIDO_decoded:2801-2802):
+        0=Только чтение, 1=Пассивный, 2=Активный, 3=Флейм.
+         Меню E в C++ доступно со статуса Point — здесь тот же гейт.
+        Style влияет на время чтения (echtime1), трафик, [+] и readres."""
+        if self.state.game_over:
+            return self._game_over_message()
+        if self.state.player.status < 1:
+            return ("❌ Настройка стиля чтения доступна со статуса Point\n"
+                    "(Юзер читает эхо через BBS)")
+        style = max(0, min(3, style))
+        self.state.Style = style
+        return f"✉️ Стиль чтения: {self.STYLE_NAMES[style]}"
+
+    def read_echo(self, echo_idx: int, one: bool = False) -> str:
+        """Чтение эхоконференции (C++ echread, FIDO.CPP:1770-1892).
+        Time = echtime1(newm) — пропорционально числу сообщений; если времени
+        не хватает — частичное чтение (коэффициент rd); после чтения —
+        событие эха с вероятностью rd; в конце сеанса — readres(k),
+        где k = (всего прочитанных сообщений / 40) % 20.
+        one=True — «прочитать 1 сообщение» (C++ клавиша '->', 1862-1869:
+        t=echtime1(idx,1); j=1; rd=1/new1).
+        Адаптация бота: один вызов = одно эхо (в C++ — сеанс по списку эхо;
+        readres при этом считается по суммарному трафику сеанса)."""
+        if self.state.game_over:
+            return self._game_over_message()
+        if echo_idx < 0 or echo_idx >= len(self.state.echoes):
             return "❌ Неверная эхоконференция"
 
-        echo = self.state.echoes[echo_idx]
+        st = self.state
+        echo = st.echoes[echo_idx]
         if echo.stat == 0:
             return f"❌ Вы не подключены к {echo.name}"
-
-        # Расчёт затраченного времени
-        time_spent = self.calculate_echo_time(echo_idx)
-        if time_spent > self.state.Time:
+        if echo.mark & 2:
+            return f"⏭ {echo.name}: пассивное чтение (passthru) — пропускается"
+        if echo.newm <= 0:
+            return f"📭 {echo.name}: новых сообщений нет"
+        if st.Time < 2:
             return "❌ Недостаточно времени"
 
-        self.state.Time -= time_spent
-
-        # Random events based on echo type
-        events = []
-        p = self.state.player
-
-        # Изменения настроения
-        if echo.name == "RU.ANEKDOT":
-            mood_change = random.randint(1, 5)
-            p.mood += mood_change
-            events.append(f"😂 +{mood_change} настроение от анекдотов")
-            # Шанс получить [+]
-            if random.randint(1, 100) <= int(echo.izverg * (self.state.Style + 1) * 2):
-                echo.plus += 1
-                events.append("⚠️ Вы получили [+] от модератора!")
-                p.mood -= 3
-
-        elif "JOB" in echo.name:  # *JOB с префиксом города
-            # Предложения работы
-            if random.randint(1, 100) <= 20:
-                prof_idx = random.randint(1, 3)
-                salary = random.randint(200, 1000)
-                events.append(f"💼 Предложение работы: {PROF_NAMES[prof_idx]} - ${salary}/месяц")
-
-        elif echo.name == "VERY.COOL":
-            if random.randint(1, 100) <= 15:
-                events.append("💡 Вы узнали что-то полезное!")
-                p.reput += 1
-
-        elif echo.name == "SU.HARDW":
-            p.skill[2] += 1  # Навык Hardware
-            events.append("🔧 +1 навык Hardware")
-
-        elif echo.name == "SU.SOFTW":
-            p.skill[1] += 1  # Навык Programming
-            events.append("💻 +1 навык Programming")
-
-        elif "POINT" in echo.name:  # *POINT с префиксом города
-            if p.status >= 2:  # Node или выше
-                if random.randint(1, 100) <= 30:
-                    events.append("📧 Point запрашивает подключение")
-
-        # Отметить сообщения как прочитанные
-        echo.newm = max(0, echo.newm - random.randint(1, 10))
-
-        result = f"📖 Читаем {echo.name}...\n⏱ Потрачено времени: {time_spent}мин\n"
-        if events:
-            result += "\n" + "\n".join(events)
+        if one:
+            # C++ 1865-1869: t = echtime1(idx, 1); если t >= Time — ничего;
+            # Time -= t; j = 1; rd = 1.0/new1
+            t = self.echtime1_echo(echo, 1)
+            if t >= st.Time:
+                return "❌ Недостаточно времени на одно сообщение"
+            st.Time -= t
+            st.alltime += t  # C++ 1867: alltime += t
+            j = 1
+            rd = 1.0 / echo.new1 if echo.new1 else 1.0
         else:
-            result += "\n📰 Вы прочитали несколько сообщений..."
+            # C++ rd1 (1826-1831): Time -= echtime1(newm); частичное чтение
+            t = self.echtime1(echo)
+            if t <= 0:
+                return f"📭 {echo.name}: нечего читать"
+            st.Time -= t
+            if st.Time <= 0:
+                rd = (t + st.Time - 1) / t  # C++: rd=(t+Time-1)/t, Time=1
+                st.Time = 1
+                # C++ 1830: alltime += Time-1 — при частичном чтении Time=1,
+                # т.е. в alltime добавляется 0 (особенность оригинала)
+            else:
+                rd = 1.0
+                st.alltime += t  # C++ 1830: alltime += t
+            j = int(echo.newm * rd)  # C++: j = newm*rd
+            if j <= 0:
+                return "❌ Не хватило времени даже на одно сообщение"
 
+        # C++ mesread (FIDO.CPP:1832-1846)
+        echo.newm -= j
+        if echo.new1 > 0:
+            # C++: if ((read += 100.0*j/new1) > 100) read = 100
+            echo.read = min(100, int(echo.read + 100.0 * j / echo.new1))
+        if echo_idx > 1:
+            # C++: traf += int(_rnd(Style*2)+_rnd(5)-2)*rd
+            echo.traf += int((self._rnd0(st.Style * 2) + self._rnd0(5) - 2) * rd)
+        # C++ 1843: if (random(100) < rd*100 && event()) — сравнение с float
+        event_msg = ""
+        if random.randint(0, 99) < rd * 100:
+            event_msg = echo.event(self)
+        # C++ 1844-1846: модерируемое эхо при Style 0/3 — трафик падает
+        if echo.stat == 2 and (st.Style == 3 or st.Style == 0):
+            echo.traf = int(echo.traf * (5.0 - st.Style + random.randint(0, 4)) / 10)
+
+        # C++ 1884-1887: if (traf) { k = traf/40 % 20; readres(k); }
+        # — readres вызывается даже при k=0 (Style2/3 дают эффект и при 0).
+        # Адаптация: в боте один вызов = одно эхо, traf сеанса = j.
+        if j:
+            self.readres((j // 40) % 20)
+
+        result = (f"📖 Читаете {echo.name}...\n"
+                  f"⏱ Потрачено времени: {t}мин\n"
+                  f"📰 Прочитано сообщений: {j}"
+                  + (f" (из {echo.newm + j}, время не позволило дочитать)" if rd < 1.0 else ""))
+        if event_msg:
+            result += "\n" + event_msg
         return result
+
+    def echtime1_echo(self, echo, n: int) -> int:
+        """C++ echtime1(i,n) с явным числом сообщений n (для чтения 1 шт.)."""
+        p = self.state.player
+        statf = 1 if echo.stat > 2 else echo.stat
+        compf = 11.0 - p.comp / 1.5
+        osf = 1.0 if p.os > 0 else 1.3
+        t = round(n * 2 * echo.trafk * (self.state.Style + 1) *
+                  statf * compf * osf / 10.0)
+        if not t and n:
+            t = 1
+        return int(t)
 
     def calculate_echo_time(self, echo_idx: int) -> int:
         """Calculate time to read echo"""
@@ -153,8 +448,11 @@ class GameLogic:
                 comp_factor * os_factor / 10.0)
         return max(1, round(time))
 
-    def work(self) -> str:
-        """Работать в течение дня"""
+    def work(self, auto: bool = False) -> str:
+        """Работать в течение дня.
+        C++ worktime (FIDO.CPP:2108-2145) выполняется АВТОМАТИЧЕСКИ каждый
+        день (occup-расписание); в боте есть и кнопка «Работа».
+        auto=True — вызов из end_day (без проверки «уже отработано»)."""
         p = self.state.player
         if p.wprof == 0:
             # Получаем префикс города для отображения в сообщении
@@ -162,82 +460,108 @@ class GameLogic:
             city_prefix = CITIES[self.state.City]["prefix"] if self.state.City < len(CITIES) else "MO."
             return f"❌ У вас нет работы. Проверьте эхо {city_prefix}JOB для поиска вакансий."
 
+        if not auto and getattr(self.state, "worked_today", False):
+            return (f"💼 Вы уже отработали сегодня.\n"
+                    f"📊 Зарплата: ${p.income}/мес, отработано дней: {p.wdays}\n"
+                    f"💵 Выплата — в конце месяца")
+
         if self.state.Time < 60:
             return "❌ Недостаточно времени для работы (минимум 1 час)"
 
-        # Проверка выходного дня
-        if self.state.D.weekday() == 6:  # Воскресенье
+        # Проверка выходного дня.
+        # C++ worktime (FIDO.CPP:2113): работает только при D.weekday()<5 (Пн-Пт)
+        weekday = self.state.D.weekday()
+        if weekday == 6:
             return "😴 Сегодня воскресенье, выходной!"
+        if weekday == 5:
+            return "😴 Сегодня суббота, выходной!"
 
-        # Calculate work time and earnings
-        work_time = min(self.state.Time, p.wtime)
-        daily_wage = p.income / 30
-        earned = int((work_time / 60.0) * (daily_wage / 8))
+        # Работа выполнена (кнопка или авто-вызов из end_day)
+        self.state.worked_today = True
 
-        p.money += earned
-        p.wdays += 1
-        self.state.Time -= work_time
+        # === C++ worktime (FIDO.CPP:2108-2145), всё под гейтом weekday<5 ===
+        # wdays++ выполняется в end_day (каждый день трудоустройства, 2112)
+        time_before = self.state.Time  # C++ проверяет "Time>wtime" ДО вычета
 
-        # Проверка недостаточного времени на работу
-        if self.state.Time < 0:
-            if random.randint(0, -self.state.Time) > 30:
-                # Серьезное нарушение
-                penalty = int(self.state.Time / 2 / p.wtime * p.income)
-                penalty = (penalty // 5) * 5  # Округление до 5
-
-                if penalty < -50 or p.income + penalty < 50:
-                    # Увольнение
-                    old_job = PROF_NAMES[p.wprof]
-                    p.wprof = 0
-                    p.wdays = 0
-                    p.income = 0
-                    p.wtime = 0
-                    p.osreq = 0
-                    self.state.Time = 1
-                    return f"🔥 Вы были уволены с работы {old_job}!\n⚠️ Причина: недостаточно времени уделили работе!"
-                else:
-                    # Штраф
-                    p.income += penalty
-                    self.state.Time = 1
-                    return (f"⚠️ Вы уделили недостаточно внимания работе!\n"
-                            f"💸 Зарплата уменьшена на ${-penalty}\n"
-                            f"💵 Новая зарплата: ${p.income}/мес")
-
-            self.state.Time = 1
-
-        # Skill improvement (правильная логика из C++)
+        # Рост навыка (C++ 2114-2122):
+        # если Time>wtime и _rnd(wtime/90), то
+        # d = _rnd(wtime/120) - _rnd(tired>>2)/2 (float); skill += d (усечение);
+        # 1/20 — премия/понижение зарплаты _rnd(income/20)+5
         skill_msg = ""
-        if self.state.Time > p.wtime:
-            # Вероятность роста зависит от времени работы
-            if p.wtime > 0 and random.randint(0, p.wtime // 90) > 0:
-                # Величина роста зависит от времени работы и усталости
-                skill_increase = random.randint(0, p.wtime // 120) - random.randint(0, int(p.tired) >> 2) // 2
+        if (time_before > p.wtime and p.wtime > 0
+                and self._rnd0(p.wtime / 90)):
+            d = self._rnd0(p.wtime / 120) - self._rnd0(int(p.tired) >> 2) / 2
+            if d:
+                p.skill[p.wprof] += int(d)
+                if random.randint(0, 19) == 0:
+                    delta = self._rnd0(p.income / 20) + 5
+                    if d > 0:
+                        p.income += delta
+                        skill_msg = f"\n💰 Начальник оценил — прибавка к зарплате +${delta}!"
+                    else:
+                        # C++ 2120 в обеих ветках делает income+=d (явная
+                        # ошибка оригинала); по смыслу сообщения — понижение
+                        p.income = max(0, p.income - delta)
+                        skill_msg = f"\n⚠️ Зарплата понижена на ${delta}!"
 
-                if skill_increase > 0:
-                    p.skill[p.wprof] += skill_increase
-                    skill_msg = f"\n📈 +{skill_increase} {PROF_NAMES[p.wprof]} skill"
+        # Часы и усталость (C++ 2123-2125):
+        # t = min(wtime, Time-1); tired += _rnd(t/30) + (t>8*60 ? t/30-12 : 0);
+        # Time -= wtime (МОЖЕТ уйти в минус -> штраф/увольнение)
+        t = min(p.wtime, self.state.Time - 1)
+        p.tired += self._rnd0(t / 30)
+        if t > 8 * 60:
+            p.tired += int(t / 30 - 12)
+        self.state.Time -= p.wtime
 
-                    # Шанс 1 из 20 на премию
-                    if random.randint(0, 19) == 0:
-                        bonus = random.randint(0, p.income // 20) + 5
-                        p.income += bonus
-                        skill_msg += f"\n💰 Премия: +${bonus} к зарплате за квалификацию!"
-                elif skill_increase < 0:
-                    # Шанс 1 из 20 на штраф
-                    if random.randint(0, 19) == 0:
-                        penalty = random.randint(0, p.income // 20) + 5
-                        p.income = max(50, p.income - penalty)
-                        skill_msg = f"\n⚠️ Штраф: -${penalty} за плохую работу!"
+        # Штраф за недоработку (C++ 2126-2142)
+        if self.state.Time < 0:
+            if self._rnd0(-self.state.Time) > 30:
+                # Серьёзное нарушение: d = Time/2/wtime*income (<0)
+                penalty = self.state.Time / 2 / p.wtime * p.income
+                if penalty < -50 or p.income + penalty < 50:
+                    # Увольнение (C++ 2131-2134 -> fire())
+                    old_job = PROF_NAMES[p.wprof]
+                    self.fire()
+                    self.state.Time = 1
+                    return (f"🔥 Вы уделили недостаточно внимания работе!"
+                            f"  Вы уволены с работы {old_job}!")
+                else:
+                    # Штраф (C++ 2136-2137: income += d, усечение)
+                    p.income += int(penalty)
+            self.state.Time = 1
 
         # Усталость
         fatigue_msg = ""
         if p.tired > 50:
             fatigue_msg = "\n😴 Вы устали, эффективность работы снизилась"
 
-        return (f"💼 Отработано {work_time // 60}ч {work_time % 60}м\n"
-                f"💵 Заработано: ${earned}\n"
-                f"📊 Всего отработано дней: {p.wdays}"
+        return (f"💼 Отработано {p.wtime // 60}ч {p.wtime % 60}м\n"
+                f"📊 Всего отработано дней: {p.wdays}\n"
+                f"💵 Зарплата выплачивается в конце месяца"
                 f"{skill_msg}{fatigue_msg}")
+
+    def fire(self) -> str:
+        """Увольнение с работы (C++ fire(), FIDO.CPP:1160-1166):
+        chrep(-random(10)-5), навык -15, настроение -15-_rnd(income/wtime/8),
+        ftime += wtime, сброс работы."""
+        p = self.state.player
+        if p.wprof == 0:
+            return ""
+        self.chrep(-random.randint(5, 14))  # chrep(-random(10)-5)
+        p.skill[p.wprof] = max(0, p.skill[p.wprof] - 15)
+        if p.wtime > 0:
+            mood_loss = 15 + self._rnd0(p.income / (p.wtime / 60.0) / 8)
+        else:
+            mood_loss = 15
+        self.chmood(-mood_loss)
+        p.ftime += p.wtime
+        p.wtime = 0
+        p.wdays = 0
+        p.income = 0
+        p.wprof = 0
+        p.osreq = 0
+        # C++ fire() НЕ сбрасывает wdate (сбросит newjob при трудоустройстве)
+        return f"🔥 Вы уволены. Настроение: -{mood_loss}, репутация потеряна"
 
     def sleep(self, hours: int) -> str:
         """Спать указанное количество часов"""
@@ -265,31 +589,39 @@ class GameLogic:
 
         return msg
 
-    def entertainment(self) -> str:
-        """Провести время за развлечениями"""
+    def entertainment(self, position: int = 1) -> str:
+        """Развлечение (C++ joytime(), FIDO.CPP:2188-2200).
+        C++: деньги тратятся не напрямую, а через рост расходов (expens =
+        -150 - 150/i, где i — место развлечения в распорядке, 1..3);
+        время t = (_rnd(8)+1)/(i+1)*60 минут; настроение += _rnd(8-i)*r,
+        где r — множитель нехватки времени; если развлечение ПОСЛЕДНЕЕ
+        в расписании — эффекта ноль.
+        Адаптация бота: расписания нет — место задаётся параметром
+        (по умолчанию 1: второе из четырёх)."""
+        if self.state.game_over:
+            return self._game_over_message()
         p = self.state.player
+        st = self.state
 
-        if self.state.Time < 60:
-            return "❌ Недостаточно времени (минимум 1 час)"
+        idx = max(0, min(3, position))  # 0..3 — место в списке занятий
+        if idx == 3:
+            return "😕 Развлечение в самом конце распорядка — без толку..."
+        i = idx + 1  # 1..3 (C++: i++ после проверки последнего места)
 
-        ent_time = min(self.state.Time, random.randint(2 * 60, 4 * 60))
-        cost = random.randint(10, 50)
+        p.expens = -150 - 150 // i  # C++: expens=-150; expens-=150/i
+        t = ((self._rnd0(8) + 1) // (i + 1)) * 60
+        if t > st.Time:
+            r = st.Time / t if t else 1.0
+        else:
+            r = 1.0
+        mood_gain = int(self._rnd0(8 - i) * r)
+        self.chmood(mood_gain)
+        st.Time -= min(st.Time - 1, t)
 
-        if p.money < cost:
-            return "❌ Недостаточно денег для развлечений"
-
-        p.money -= cost
-        self.state.Time -= ent_time
-
-        mood_boost = random.randint(10, 25)
-        p.mood = min(150, p.mood + mood_boost)
-
-        activities = ["кино", "игры", "друзья", "музыка", "чтение", "программирование для удовольствия"]
+        activities = ["кино", "игры", "музыка", "чтение"]
         activity = random.choice(activities)
-
-        return (f"🎮 Вы провели {ent_time // 60}ч за: {activity}\n"
-                f"💵 Потрачено: ${cost}\n"
-                f"😊 Настроение: +{mood_boost} (теперь {p.mood}%)")
+        return (f"🎮 Развлечение ({activity}, {t} мин): настроение +{mood_gain}\n"
+                f"💸 Расходы выросли до ${-p.expens}/мес")
 
     def end_day(self) -> str:
         """End current day and start new one"""
@@ -298,45 +630,46 @@ class GameLogic:
             p = self.state.player
             events = []
 
-            # Ежедневные расходы
-            p.money += int(p.expens/30)
-            events.append(f"💸 Ежедневные расходы: ${abs(int(p.expens/30))}")
+            if self.state.game_over:
+                return self._game_over_message()
 
-            # Проверка долга
+            # Ежедневные расходы (C++ newday, FIDO.CPP:2305: money += round(expens/30))
+            daily_cost = round(p.expens / 30.0)
+            p.money += daily_cost
+            events.append(f"💸 Ежедневные расходы: ${abs(daily_cost)}")
+
+            # Проверка долга (механика Python: money<0 -> в долг;
+            # в C++ нехватка денег обрабатывается продажей оборудования
+            # в конце месяца — см. блок "конец месяца")
             if p.money < 0:
                 p.debt += abs(p.money)
                 p.money = 0
                 events.append(f"⚠️ Вы в долгах: ${p.debt}")
 
-            # Износ оборудования
-            if random.randint(1, 100) <= 2:  # 2% шанс
-                events.append("⚠️ Обнаружен износ оборудования! Требуется обслуживание.")
-                p.creli -= random.randint(100, 500)
+            # (Study выполняется после смены дня — как C++ studtime в occup[],
+            #  FIDO.CPP:2375-2378; см. блок «Сессия и учёба» ниже)
 
-            # Study (automatic for students)
-            study_msg = self.study_day()
-            if study_msg:
-                events.append(study_msg)
-
-            # 1. Обработка усталости от недосыпа (ПЕРЕД сменой дня)
+            # 1. Обработка усталости от недосыпа (ПЕРЕД сменой дня).
+            # C++ mailtime (FIDO.CPP:2284): tired += (6*60-Time)/60
             if self.state.Time < 6 * 60:
-                tiredness_increase = (6 * 60 - self.state.Time) / 30
+                tiredness_increase = (6 * 60 - self.state.Time) / 60
                 p.tired += tiredness_increase
 
-            # Снижение усталости от отдыха
+            # Снижение усталости от отдыха (C++ newday, FIDO.CPP:2295-2296:
+            # if ((tired -= Time/30*4) <= 0) tired=0; else chmood(-tired%50))
             p.tired -= self.state.Time / 30.0 * 4
             if p.tired <= 0:
                 p.tired = 0
             else:
-                # Снижение настроения от усталости
                 mood_loss = int(p.tired) % 50
                 if mood_loss > 0:
-                    p.mood -= mood_loss
+                    self.chmood(-mood_loss)
                     events.append(f"😫 Настроение упало из-за усталости (-{mood_loss})")
 
             # 2. Переход на новый день
             self.state.D += 1
             self.state.Time = 20 * 60
+            self.state.worked_today = False  # новый день — работа ещё не была
 
             # 3. Проверка пересыпания (если усталость > 32)
             if p.tired > 32:
@@ -355,31 +688,151 @@ class GameLogic:
 
                 events.append(f"😴 Вы проспали {sleep_hours} часов {sleep_minutes} минут!")
 
+            # === Ежедневные события нового дня (C++ newday) ===
+
+            # Новый год: 1 января — снятие всех TWIT-банов, Down++, +настроение, tries=0
+            if self.state.D.month() == 1 and self.state.D.day() == 1:
+                for bbs in self.state.bbses:
+                    if bbs.mxtime == -1:
+                        bbs.mxtime = 0
+                self.state.Down += 1
+                p.mood += random.randint(0, 9)
+                p.tries = 0
+                events.append("🎉 С Новым годом! All TWIT-баны на BBS сняты!")
+
+            # Деградация навыка: 1 из 20 дней случайный «чужой» навык теряет 1 пункт
+            # (C++ newday, FIDO.CPP:2306-2309)
+            if random.randint(0, 19) == 0:
+                candidates = [i for i in (1, 2, 3) if i != p.sprof and i != p.wprof]
+                if candidates:
+                    dec_idx = random.choice(candidates)
+                    if p.skill[dec_idx] > 0:
+                        p.skill[dec_idx] -= 1
+
+            # Устаревание софта: 1 из 40 дней (C++ newday, FIDO.CPP:2310-2311:
+            # incsoft(-_rnd(max(soft>>7, min(soft,500))), 0) — без понижений статуса)
+            if random.randint(0, 39) == 0 and p.soft > 0:
+                lost_soft = self._rnd0(max(p.soft >> 7, min(p.soft, 500)))
+                if lost_soft:
+                    self.incsoft(-lost_soft, chrp=False)
+
+            # (Истечение отсрочки army=2 -> 3 обрабатывает check_army_draft(),
+            #  FIDO.CPP:2319 — здесь не дублируем)
+
+            # Выпуск из учебного заведения (C++ newday, FIDO.CPP:2324-2332): D == grad
+            if p.sprof and p.grad.days() > 1 and self.state.D == p.grad:
+                if p.spay < 0:
+                    skill_bonus = int(p.mark * 10)
+                    p.skill[p.sprof] += skill_bonus
+                    p.army = 0  # Диплом = постоянная отсрочка
+                    events.append(f"🎓 Вы окончили университет — ДИПЛОМ! "
+                                  f"Навык {PROF_NAMES[p.sprof]}: +{skill_bonus}, "
+                                  f"постоянная отсрочка от армии")
+                else:
+                    p.skill[p.sprof] += 10
+                    events.append(f"📜 Вы окончили курсы — справка! "
+                                  f"Навык {PROF_NAMES[p.sprof]}: +10")
+                p.sprof = 0
+                p.spay = 0
+
+            # Сисопка в последний вс месяца (C++ newday, FIDO.CPP:2366-2374).
+            # Адаптация бота: посещение решается вероятностью (в C++ — yn-вопрос)
+            if (self.state.D.weekday() == 6
+                    and (self.state.D + 7).month() != self.state.D.month()
+                    and p.status):
+                if random.random() < 0.5:
+                    t = max(0, min(self.state.Time - 1, 4 * 60 + random.randint(0, 8 * 60 - 1)))
+                    self.state.Time -= t
+                    self.chmood(t // 90 + self._rnd0(p.friends))
+                    p.money -= self._rnd0(max(0, t // 60))
+                    if self._rnd0(max(0, t // 180)) > 0:
+                        p.friends += 1
+                    events.append("🎉 Вы ходили на сисопку... "
+                                  "общаться можно не только по модему!")
+
             # Обработка почты и эхоконференций
             mail_events = self.mailtime()
             events.extend(mail_events)
 
-            # Обработка BBS down/up (отдельно от mailtime)
+            # Авто-работа (C++ occup worktime, FIDO.CPP:2108-2145: выполняется
+            # АВТОМАТИЧЕСКИ каждый день при трудоустройстве; wdays++ учтён
+            # ниже; гейт weekday<5 — суббота/воскресенье без времени/усталости).
+            # Кнопка «Работа» — адаптация бота (если игрок уже работал кнопкой
+            # в этот день, авто-работа пропускается).
+            if (p.wtime > 0 and self.state.D.weekday() < 5
+                    and not getattr(self.state, "worked_today", False)):
+                work_msg = self.work(auto=True)
+                if work_msg:
+                    events.append(work_msg)
+
+            # Сессия и учёба (C++ studtime, FIDO.CPP:2148-2186: сначала
+            # сессия/отчисление, затем сама учёба; sdays++ — счётчиком ниже)
+            session_msg = self.check_session()
+            if session_msg:
+                events.append(session_msg)
+            study_msg = self.study_day()
+            if study_msg:
+                events.append(study_msg)
+
+            # Счётчики дней (C++ worktime: wdays++ каждый день трудоустройства,
+            # FIDO.CPP:2112; newday:2380: sdays++ для курсов и университета
+            # вне каникул —Study-дни считаются дважды, как в оригинале)
+            if p.wtime > 0:
+                p.wdays += 1
+            # C++ newday:2380: if (spay>0 || spay<0 && studper(D)!=2) sdays++
+            # (Study-дни считаются дважды: studtime + newday — как в оригинале)
+            if p.spay > 0 or (p.spay < 0 and studper(self.state.D) != 2):
+                p.sdays += 1
+
+            # Автопроверка антивирусом (C++ newday, FIDO.CPP:2379, автопилот)
+            if (not self.state.Down and self.state.auto_[3]
+                    and isinstance(p.antiv, Date) and p.antiv
+                    and self.state.D.days() >= self.state.last_vircheck.days()
+                    + self.state.auto_[3]):
+                vir_res = self.check_viruses()
+                if vir_res.get("cured"):
+                    events.append(f"🛡 Автопроверка: вылечено вирусов: {vir_res['cured']}")
+
+            # Обработка BBS down/up (C++ newday, FIDO.CPP:2403-2404):
+            # 1/20 — переключение состояния; при подъёме — новый модем.
+            # (Снятие TWIT — только Новый год, C++ 2315; ежедневного
+            #  «снятия TWIT 1/20» в оригинале НЕТ)
             for bbs in self.state.bbses:
-                # Снятие статуса TWIT иногда
-                if bbs.mxtime == -1:
-                    if random.randint(0, 19) == 0:  # Шанс 1 из 20
-                        bbs.mxtime = 0
-                        events.append(f"✅ {bbs.name} снял статус TWIT!")
-                # Случайное отключение/включение BBS
-                if random.randint(0, 19) == 0:  # Шанс 1 из 20
+                if random.randint(0, 19) == 0:
                     bbs.down = 1 - bbs.down
                     if bbs.down:
                         events.append(f"🔴 {bbs.name} временно не работает")
                     else:
-                        # При возвращении может измениться модем
                         bbs.modem = random.randint(0, 5)
                         events.append(f"✅ {bbs.name} снова в сети!")
 
-            # Check session results (for university)
-            session_msg = self.check_session()
-            if session_msg:
-                events.append(session_msg)
+            # Требования ОС на работе (C++ newday, FIDO.CPP:2390-2401):
+            # если дедлайн wdate истёк и требуемая ОС не установлена — увольнение;
+            # иначе иногда сисоп требует переустановки ОС (6 дней на установку)
+            if (p.wtime > 0 and self.state.D.weekday() < 5
+                    and self.state.D >= p.wdate):
+                p.wdate = Date(1, 1, 1980)  # C++: wdate = 0 (дедлайн снят)
+                if p.osreq and p.os != p.osreq:
+                    old_job = PROF_NAMES[p.wprof]
+                    req_name = OS_NAMES[p.osreq]
+                    self.fire()
+                    events.append(f"🔥 Вас уволили с работы ({old_job}): "
+                                  f"не установлена требуемая ОС {req_name}!")
+                elif p.income > 0:
+                    req = random.randint(1, 5)
+                    # C++: _rnd(income) > 80 + (random(5)+1)*80 && osreq != os
+                    if random.randint(0, p.income - 1) > 80 + req * 80 and req != p.os:
+                        p.osreq = req
+                        p.wdate = self.state.D + 6
+                        events.append(f"💻 Сисоп требует переустановить ОС на {OS_NAMES[req]}!\n"
+                                      f"⏰ У вас есть 6 дней, иначе — увольнение!")
+                        # C++ 2399: if (auto_[2]==1) instOS(you.osreq)
+                        if self.state.auto_[2] == 1:
+                            inst_msg = self.install_os(req)
+                            if inst_msg:
+                                events.append(inst_msg)
+
+            # (Сессия/учёба перенесены к mailtime — выше, порядок C++ occup[])
 
             # Проверка автоматического призыва
             draft_msg = self.check_army_draft()
@@ -400,48 +853,184 @@ class GameLogic:
             crisis_events = self.check_economic_crisis()
             events.extend(crisis_events)
 
-            # Проверка событий на работе
-            work_event = self.check_work_events()
-            if work_event:
-                events.append(work_event)
+            # === Аварии оборудования (C++ newday, FIDO.CPP:2421-2485) ===
+            if not self.state.Down and p.comp != -1:
+                # Рост вирусов и «погрызанный» софт (C++ 2424-2430)
+                p.virus += self._rnd0(p.virus + 1)
+                l = 0
+                if self._rnd0(p.virus >> 3):
+                    l = self._rnd0(p.soft >> 1)
+                    if l:
+                        coef = 2 - (1.0 + self.lrandom(p.soft >> 9) / (1 + (p.soft >> 8)))
+                        events.append(f"😈 Злобные вирусы погрызли {l}K вашего софта!")
+                        self.chmood(-int(l / (p.soft + 1) * 50 * coef))
+                        self.incsoft(-l)
+                # wear(hreli): износ винчестера (C++ 2431-2459)
+                if self.wear("hreli"):
+                    if random.randint(0, 2):  # C++ random(3): софт «покрылся»
+                        l2 = self._rnd0(p.soft)
+                        if l2:
+                            coef = 2 - (1.0 + self.lrandom(p.soft >> 9) / (1 + (p.soft >> 8)))
+                            events.append(f"💾 У вас покрылся винт! К счастью, не насмерть, "
+                                          f"но {l2}K софта погибли безвозвратно")
+                            self.chmood(-int(l2 / (p.soft + 1) * 50 * coef))
+                            self.incsoft(-l2)
+                            l = l2
+                    else:
+                        # Бэд-блоки (C++ 2440-2452)
+                        b = self._rnd0(HDD_SIZES[p.hd] << 6)
+                        if b > p.hdspace - (3 << 10):
+                            b = p.hdspace - (3 << 10)
+                        b = (b >> 2) << 2  # блок = 4K
+                        if b > 0:
+                            l_float = p.soft * b / p.hdspace
+                            l = int(l_float)
+                            coef = 2 - (1.0 + self.lrandom(p.soft >> 9) / (1 + (p.soft >> 8)))
+                            events.append(f"💾 У вас посыпался винт! {b}K ушло в бэд блоки."
+                                          + (f"\n{l}K софта погибли безвозвратно." if l_float else ""))
+                            p.hdspace -= b
+                            self.chmood(-int(l_float / (p.soft + 1) * 50 * coef))
+                            self.incsoft(-l)
+                    # Порша операционной системы (C++ 2453-2458)
+                    if p.hdspace < OS_INFO[p.os]["size"] or l > (p.soft >> 1):
+                        events.append("💥 Поршалась операционная система...\n"
+                                      f"Грузим с дискетки {OS_NAMES[0]}")
+                        self.chmood(-self._rnd0(p.os + 1))
+                        p.os = 0
+                        self.state.Time -= OS_INFO[0]["itime"]
+                        if self.state.Time < 1:
+                            self.state.Time = 1
+                            self.chmood(-2)
+                        if p.osreq:
+                            p.wdate = self.state.D + 6
+                elif self.wear("creli"):
+                    # Поломка/ремонт компьютера (C++ 2460-2477)
+                    case = random.randint(0, 4)
+                    if case == 0:
+                        k = random.randint(1, 7)
+                        events.append(f"🖥 Сегодня черный день в вашей жизни! "
+                                      f"Скончался ваш компьютер...\n"
+                                      f"      Вы в трауре, станция в дауне на {k} дн...")
+                        self.chmood(-8 * (p.comp + 1))
+                        self.state.Down += k
+                        p.comp = -1
+                        p.creli = 0
+                        self._replace_equipment("computer")
+                    elif case in (1, 2, 3):
+                        i = self._rnd0(COMP_PRICES[p.comp]) + 1
+                        k = random.randint(2, 4)
+                        events.append(f"🔧 Вашему компьютеру потребовался ремонт.\n"
+                                      f"Это обошлось вам в ${i} и {k} дн. дауна...")
+                        self.state.Down += k
+                        p.money -= i
+                        if p.money < 0:
+                            self.chmood(-10)
+                        else:
+                            self.chmood(-int(i * 50 / (p.money + i)))
+                elif self.wear("mreli"):
+                    # Поломка модема (C++ 2478-2483)
+                    k = random.randint(1, 4)
+                    events.append(f"💥 Горе-то какое... Модем у вас сгорел, однако!\n"
+                                  f"Ваша станция в дауне на {k} дн...")
+                    self.state.Down += k
+                    self.chmood(-4 * (p.modem + 1))
+                    p.modem = -1
+                    p.mreli = 0
+                    self._replace_equipment("modem")
 
-            # Проверка изменения друзей
-            friends_event = self.check_friends_change()
-            if friends_event:
-                events.append(friends_event)
-
-            # Проверка событий в жизни (займы, долги)
+            # События в жизни: только займы у друзей (C++ newday, FIDO.CPP:2381-2388).
+            # (Премии/штрафы на работе — внутри work() как в C++ worktime;
+            #  ежедневные «события с друзьями/поинтами» — изобретение Python,
+            #  в оригинале таких ежедневных механик нет — удалены.)
             life_events = self.check_life_events()
             events.extend(life_events)
 
-            # Проверка событий с поинтами (только для Point и выше)
-            if p.status >= 1:
-                points_event = self.check_points_event()
-                if points_event.get("connected", 0) > 0:
-                    events.append(
-                        f"📡 Подключено новых поинтов: {points_event['connected']}\n"
-                        f"   📊 Всего поинтов: {p.points}\n"
-                        f"   ⭐ Репутация: +{points_event['reputation_gain']}\n"
-                        f"   📧 Траффик увеличен на {points_event['traffic_increase']}%"
-                    )
+            # === Конец месяца (C++ newday, FIDO.CPP:2488-2532): D.day()==SD.day() ===
+            if self.state.D.day() == self.state.SD.day():
+                # Зарплата (C++ 2489-2494): по отработанным дням wdays
+                if p.wdays < 30:
+                    if p.wdays >= 7:
+                        p.money += int(p.income * (p.wdays % 30) / 30)
+                else:
+                    p.money += p.income
 
-            # Проверка условий окончания игры
-            if p.mood <= 0:
-                return "💀 КОНЕЦ ИГРЫ: Депрессия сломила вас...\n" + "\n".join(events)
+                # Стипендия / плата за курсы (C++: money -= spay; spay<0 — получить)
+                if p.sprof and p.sdays >= 0 and p.spay:
+                    p.money -= p.spay
+                    if p.spay < 0:
+                        events.append(f"🎓 Стипендия выплачена: +${-p.spay}")
+                    else:
+                        events.append(f"📚 Внесена плата за курсы: -${p.spay}")
+
+                # Расчёты по долгам (C++ newday, FIDO.CPP:2496-2512)
+                if p.debt < 0:
+                    # Должники — вы: друзья возвращают (в C++ debt<0 = вам должны)
+                    owed = -p.debt
+                    if random.randint(0, max(0, p.reput // 8)) > p.friends:
+                        repaid = owed  # вернули всё
+                    else:
+                        repaid = random.randint(1, owed) if owed > 1 else owed
+                        events.append("💰 Друг вернул часть долга...")
+                    p.money += repaid
+                    p.debt += repaid
+                elif p.debt > 0:
+                    # Выплата долга. Отклонение от C++ (FIDO.CPP:2502-2512):
+                    # здесь НЕТ штрафа репутации/друзей за невозврат — в Python
+                    # в долг ежедневно конвертируются недоплаты по расходы
+                    # (механики, которой в C++ нет), и повторяющийся штраф
+                    # C++ превращает бедность в спираль репутации до -300.
+                    # Наказание за бедность уже есть: коллекторы при debt>5000.
+                    if p.money < p.debt:
+                        paid = max(p.money, 0)
+                        p.money -= paid
+                        p.debt -= paid
+                        events.append(f"💸 Вы вернули ${paid} из ${p.debt + paid} — "
+                                      "остаток долга перенесён на следующий месяц")
+                    else:
+                        p.money -= p.debt
+                        events.append(f"💰 Вы полностью погасили долг (-${p.debt})!")
+                        p.debt = 0
+
+                # Нехватка денег — продажа оборудования (C++ 2513-2531)
+                if p.money < 0:
+                    mpr = 3 if p.modem == -1 else int(MODEM_PRICES[p.modem] * 0.8)
+                    cpr = 15 if p.comp == -1 else int(COMP_PRICES[p.comp] * 0.8)
+                    p.money += mpr
+                    p.modem = -1
+                    p.mreli = 0
+                    sold = "модем"
+                    if p.money < 0:
+                        p.money += cpr
+                        p.comp = -1
+                        p.creli = 0
+                        sold = "компьютер и модем"
+                    events.append(f"💸 Вам пришлось продать {sold}, "
+                                  f"чтобы не умереть с голоду...")
+                    if p.money < COMP_PRICES[0] + MODEM_PRICES[0]:
+                        events.append("...И даже этого вам не хватило! "
+                                      "Вот, собственно, и все...")
+                        self.state.game_over = "ruined"
+                    else:
+                        events.append(f"После уплаты долгов у вас осталось ${p.money}")
+                        # C++: buymodem(); if (comp==0xFF) buycomp()
+                        self._replace_equipment("modem")
+                        if p.comp == -1:
+                            self._replace_equipment("computer")
+
+            # Счётчик "сеть лежит" уменьшается (C++ newday, FIDO.CPP:2535)
+            if self.state.Down:
+                self.state.Down -= 1
+
+            # Проверка условий окончания игры.
+            # Повышение статуса в end_day НЕТ: в C++ оно только через экзамен
+            # (меню U->4, check_status_upgrade), NC — финальная победа.
+            if self.state.game_over:
+                return self._game_over_message() + "\n\n" + "\n".join(events)
 
             if p.debt > 5000:
-                return "💀 КОНЕЦ ИГРЫ: Коллекторы добрались до вас...\n" + "\n".join(events)
-
-            # Проверка повышения статуса
-            if p.reput >= 1000 and p.status < 3:
-                p.status = 3
-                events.append("🎉 ПОЗДРАВЛЯЕМ! Вы стали NC!")
-            elif p.reput >= 128 and p.status < 2:
-                p.status = 2
-                events.append("🎉 Вы стали NODE!")
-            elif p.reput >= 32 and p.status < 1:
-                p.status = 1
-                events.append("🎉 Вы стали POINT!")
+                # Механика Python (в C++ нет): коллекторы за длинные долги
+                self.state.game_over = "collectors"
+                return self._game_over_message() + "\n\n" + "\n".join(events)
 
             result = f"📅 Новый день: {self.state.D}\n\n" + "\n".join(events)
             logger.debug(f"Day ended successfully, new day: {self.state.D}")
@@ -451,84 +1040,337 @@ class GameLogic:
             return f"❌ Ошибка при завершении дня: {str(e)}"
 
     def link_echo(self, echo_idx: int) -> str:
-        """Подключиться к эхоконференции"""
-        if echo_idx >= len(self.state.echoes):
+        """Подписка на эхо (C++ echlink, FIDO.CPP:1697-1760):
+        только со статуса Point; общий трафик должен читаться за 30 минут
+        (chktrf); при подписке dl=D, счётчики msg/newm/new1 = 0."""
+        if self.state.game_over:
+            return self._game_over_message()
+        if echo_idx < 0 or echo_idx >= len(self.state.echoes):
             return "❌ Неверная эхоконференция"
 
-        echo = self.state.echoes[echo_idx]
-        p = self.state.player
+        st = self.state
+        echo = st.echoes[echo_idx]
+        p = st.player
 
         if echo.stat > 0:
             return f"⚠️ Уже подключены к {echo.name}"
 
-        # Проверка требований
-        if "POINT" in echo.name and p.status < 1:
-            return "❌ Вам нужен статус минимум Point для доступа к этому эхо"
+        # C++ меню 'E' доступно только при you.status (Point+)
+        if p.status < 1:
+            return ("❌ Подписка на эхо доступна только со статуса Point!\n"
+                    "Читайте эхо через BBS и загружайте софт, чтобы заработать репутацию")
 
-        echo.stat = 1
-        p.reput += 1
-        return f"✅ Подключены к {echo.name}!"
+        # C++ chktrf: суммарный трафик должен читаться <= 30 минут
+        total_traf = sum(e.traf for e in st.echoes if e.stat > 0) + echo.traf
+        if not self.chktrf(total_traf):
+            return "❌ Слишком большой суммарный трафик — не всё сможете прочесть за 30 минут"
+
+        # C++: stat = sel<=LE ? 1 : 2 (пользовательские эха — модерируемые)
+        echo.stat = 2 if echo_idx > 10 else 1
+        echo.dl = st.D.clone()
+        echo.msg = echo.newm = echo.new1 = 0
+
+        # C++ 1724-1728: при подтверждении AreaFix все НЕподключённые
+        # пользовательские эха удаляются (delecho: moder-- + chrep(-4-random(3))).
+        # В боте «сиротских» пользовательских эхо возникнуть не может
+        # (create_echo подключает, unlink/chrep-понжение удаляют) —
+        # перенесённая проверка на всякий случай (старые сейвы).
+        removed = []
+        i = 11
+        while i < len(st.echoes):
+            e = st.echoes[i]
+            if not e.stat:
+                removed.append(e.name)
+                p.moder = max(0, p.moder - 1)
+                self.chrep(-4 - self.lrandom(3))
+                del st.echoes[i]
+            else:
+                i += 1
+
+        result = f"✅ Подключены к {echo.name}!"
+        if removed:
+            result += (f"\n🗑 Удалено неподключённых пользовательских эхо: "
+                       f"{', '.join(removed)} (репутация потеряна)")
+        return result
+
+    def unlink_echo(self, echo_idx: int) -> str:
+        """Отписка (C++ echlink, пробел): пользовательское эхо удаляется
+        с потерей репутации (C++ 1724-1727: delecho + chrep(-4-random(3)))."""
+        if self.state.game_over:
+            return self._game_over_message()
+        if echo_idx < 0 or echo_idx >= len(self.state.echoes):
+            return "❌ Неверная эхоконференция"
+        st = self.state
+        echo = st.echoes[echo_idx]
+        if echo.stat == 0:
+            return f"❌ Вы не подключены к {echo.name}"
+        if echo_idx > 10:
+            # C++: своё эхо при отписке удаляется
+            del st.echoes[echo_idx]
+            st.player.moder = max(0, st.player.moder - 1)
+            self.chrep(-4 - self.lrandom(3))
+            return f"🗑 Ваше эхо {echo.name} удалено. Репутация потеряна"
+        echo.stat = 0
+        return f"📴 Отписались от {echo.name}"
+
+    def create_echo(self, name: str, descr: str = "") -> str:
+        """Создание своей эхоконференции (C++ меню 'E' case 3, FIDO.CPP:2779-2798):
+        не более 4 модерируемых эхо; своё эхо — stat=2 (модератор), +4 репутации."""
+        if self.state.game_over:
+            return self._game_over_message()
+        p = self.state.player
+        if p.status < 1:
+            return "❌ Создание эхо доступно только со статуса Point"
+        if p.moder > 3:
+            return "❌ Вы уже модерируете слишком много эхо!"
+        name = (name or "").strip().upper()
+        if not name:
+            return "❌ Некорректное имя эхо"
+        new_echo = Echo(name)
+        new_echo.stat = 2  # C++: своё эхо сразу модерируемое
+        self.state.echoes.append(new_echo)
+        p.moder += 1
+        self.chrep(4)
+        return (f"✅ Создана эхоконференция {name}! Вы её модератор (+4 репутации)"
+                + (f"\n{descr}" if descr else ""))
 
     def upgrade_equipment(self, equip_type: str) -> str:
-        """Улучшение компьютера, модема или HDD"""
+        """Покупка техники (C++ buycomp/buymodem/buyhd, FIDO.CPP:1894-2054).
+        Цена = база * скидка за торговый навык * отношение надёжности
+        (1919/1974/2031); надёжность новой вещи случайна (24576..32767);
+        trade-in: комп/модем — 0.9 базы если цела (1907/1962), HDD —
+        0.9 базы для целого ИЛИ (база>>1)*hdspace/номинал для «поношенного»
+        (BB(), 2019); chmood((i-старое)*(random(3)+1)) при апгрейде
+        (1931/1986/2041)."""
+        if self.state.game_over:
+            return self._game_over_message()
         p = self.state.player
+        st = self.state
 
-        if equip_type == "computer":
-            if p.comp >= len(COMPUTERS) - 1:
-                return "✅ У вас лучший компьютер!"
-            new_idx = p.comp + 1
-            cost = COMP_PRICES[new_idx]
+        if equip_type in ("computer", "modem", "hdd"):
+            if equip_type == "computer":
+                prices, attr, reli_attr, names = COMP_PRICES, "comp", "creli", COMPUTERS
+                cur = p.comp
+                max_idx = len(COMPUTERS) - 1
+            elif equip_type == "modem":
+                prices, attr, reli_attr = MODEM_PRICES, "modem", "mreli"
+                names = [f"{s} bps" for s in MODEM_SPEEDS]
+                cur = p.modem
+                max_idx = len(MODEM_SPEEDS) - 1
+            else:
+                prices, attr, reli_attr = HDD_PRICES, "hd", "hreli"
+                names = [f"{s}MB" for s in HDD_SIZES]
+                cur = p.hd
+                max_idx = len(HDD_SIZES) - 1
+
+            if cur >= max_idx:
+                return f"✅ У вас лучшее оборудование ({equip_type})!"
+            new_idx = max(0, cur + 1)  # сломанное (-1) чинится с нулевого
+            # C++: скидка за торговый навык
+            disc = 0.8 if p.skill[3] > 640 else (1.2 - p.skill[3] / 1600.0)
+            reli = 24576 + random.randint(0, 8191)
+            price = int(prices[new_idx] * disc * reli / (24576 + random.randint(0, 8191)))
+
+            # Trade-in (C++ cpr/mpr/hpr)
+            if cur < 0:
+                trade_in = 0  # сломано — зачёт нет (1907/1962)
+            elif equip_type == "hdd":
+                # C++ 2019 (BB()): hdspace < номинал — «поношенный» диск:
+                # (база>>1)*hdspace/номинал; иначе 0.9 базы
+                nominal = HDD_SIZES[cur] * 1024
+                if p.hdspace < nominal:
+                    trade_in = int((prices[cur] >> 1) * p.hdspace / nominal)
+                else:
+                    trade_in = int(prices[cur] * 0.9)
+            else:
+                trade_in = int(prices[cur] * 0.9)
+
+            cost = max(0, price - trade_in)
             if p.money < cost:
                 return f"❌ Недостаточно денег. Нужно ${cost}"
             p.money -= cost
-            p.comp = new_idx
-            p.creli = 32767  # Сброс надёжности
-            return f"💻 Улучшено до {COMPUTERS[new_idx]}! Стоимость: ${cost}"
+            # C++ 1931/1986/2041: chmood((i-старое)*(random(3)+1))
+            if cur >= 0:
+                self.chmood((new_idx - cur) * (random.randint(0, 2) + 1))
+            setattr(p, attr, new_idx)
+            setattr(p, reli_attr, reli)
+            # C++ 1936/1992/2050: newc++/newm++/newh++ (статистика final())
+            if equip_type == "computer":
+                st.new_comps += 1
+            elif equip_type == "modem":
+                st.new_modems += 1
+            else:
+                st.new_hds += 1
 
-        elif equip_type == "modem":
-            if p.modem >= len(MODEM_SPEEDS) - 1:
-                return "✅ У вас самый быстрый модем!"
-            new_idx = p.modem + 1
-            cost = MODEM_PRICES[new_idx]
-            if p.money < cost:
-                return f"❌ Недостаточно денег. Нужно ${cost}"
-            p.money -= cost
-            p.modem = new_idx
-            p.mreli = 32767
-            return f"📞 Улучшено до {MODEM_SPEEDS[new_idx]} bps! Стоимость: ${cost}"
+            if equip_type == "hdd":
+                # C++ 2047-2049: hdspace = размер; ОС не влезает — сброс;
+                # софт не влезает — обрезка через incsoft
+                p.hdspace = HDD_SIZES[new_idx] * 1024
+                os_size = OS_INFO[p.os]["size"] if 0 <= p.os < len(OS_INFO) else 0
+                if p.hdspace < os_size:
+                    p.os = 0
+                    if p.osreq:
+                        p.wdate = self.state.D + 6
+                    os_size = OS_INFO[0]["size"]
+                if p.soft + os_size > p.hdspace:
+                    self.incsoft(p.hdspace - p.soft - os_size)
+            # C++ buycomp 1933-1935: ОС не подходит компу — сброс
+            if equip_type == "computer" and OS_INFO[p.os]["mincomp"] > p.comp:
+                p.os = 0
+                if p.osreq:
+                    p.wdate = self.state.D + 6
 
-        elif equip_type == "hdd":
-            if p.hd >= len(HDD_SIZES) - 1:
-                return "✅ У вас самый большой HDD!"
-            new_idx = p.hd + 1
-            cost = HDD_PRICES[new_idx]
-            if p.money < cost:
-                return f"❌ Недостаточно денег. Нужно ${cost}"
-            p.money -= cost
-            p.hd = new_idx
-            p.hdspace = HDD_SIZES[new_idx] * 1024
-            p.hreli = 32767
-            return f"💾 Улучшено до {HDD_SIZES[new_idx]}MB HDD! Стоимость: ${cost}"
+            trade_msg = f" (trade-in: -${trade_in})" if trade_in else ""
+            return f"💻 Куплено: {names[new_idx]}! Цена: ${cost}{trade_msg}"
 
         return "❌ Неверный тип оборудования"
 
     def borrow_money(self) -> str:
-        """Занять деньги у друзей"""
+        """Занять деньги у друзей (C++ меню 'F' case 2, FIDO.CPP:2764-2771):
+        l = (money - debt*3 + reput>>3)/4*friends; если l>0: l = l/2 + lrandom(l/2)"""
+        if self.state.game_over:
+            return self._game_over_message()
         p = self.state.player
 
         if p.friends == 0:
             return "❌ У вас нет друзей, у которых можно занять"
 
-        # Расчёт максимального займа на основе репутации и друзей
-        max_loan = (p.money - p.debt * 3 + p.reput // 3) // 4 * p.friends
-        if max_loan <= 5:
+        base = (p.money - p.debt * 3 + (p.reput >> 3)) // 4 * p.friends
+        loan = base
+        if base > 0:
+            loan = base // 2 + self.lrandom(max(0, base // 2))
+        if loan <= 5:
             return "😔 Ваши друзья не могут помочь сейчас..."
 
-        loan = random.randint(max_loan // 2, max_loan)
         p.money += loan
         p.debt += loan
 
         return f"💰 Заняли ${loan} у друзей\n⚠️ Не забудьте вернуть до конца месяца!"
+
+    def spend_time_with_friends(self) -> str:
+        """Пообщаться с друзьями (C++ меню 'F' case 1, FIDO.CPP:2759-2763):
+        j = _rnd(Time-30)+30 минут; chmood(j/90 + _rnd(friends))."""
+        if self.state.game_over:
+            return self._game_over_message()
+        p = self.state.player
+        if not p.friends:
+            return "❌ У вас нет друзей"
+        if self.state.Time <= 30:
+            return "❌ Увы, у вас нет на это времени..."  # C++ 2759
+        j = self._rnd0(self.state.Time - 30) + 30
+        self.state.Time -= j
+        mood_gain = j // 90 + self._rnd0(p.friends)
+        self.chmood(mood_gain)
+        return (f"💬 Вы пообщались с друзьями ({j} мин)...\n"
+                f"😊 Как ни странно, общаться можно не только по модему... "
+                f"(настроение +{mood_gain})")
+
+    def save_penalty(self) -> str:
+        """Штраф репутации за ЯВНОЕ сохранение (C++ меню 'G' case 1 / 'W'-quit,
+        FIDO_decoded:3002-3006 и 3020): если сегодня не воскресенье —
+        chrep(-(6-weekday)*10) (Пн — 60, ..., Сб — 10, Вс — 0).
+        Адаптация бота: штраф применяется только к явному /save —
+        автосохранения в C++ не существуют (это инфраструктура бота)."""
+        if self.state.game_over:
+            return self._game_over_message()
+        wd = self.state.D.weekday()
+        if wd == 6:
+            return "💾 Saved. (Воскресенье — штрафа нет)"
+        k = (6 - wd) * 10
+        self.chrep(-k)
+        return f"💾 Saved. Reputation -{k} (сегодня не воскресенье!)"
+
+    def vacation_bribe(self, k: int) -> str:
+        """Взятка «проспаться» (C++ меню 'T' case 2, FIDO_decoded:2928-2949):
+        деньги k (5..min(money,999)); если k>64: дней дауна = (k>>6)+_rnd(k>>5),
+        иначе 1 день; Down += дни; в C++ прогоняются дни (в боте — только даун);
+        chmood((k>>3)+_rnd(k>>2)+1); если дней>4 и есть работа — увольнение."""
+        if self.state.game_over:
+            return self._game_over_message()
+        p = self.state.player
+
+        if p.money < 5:
+            return "❌ С такими финансами не до развлечений..."
+
+        k = max(5, min(k, min(p.money, 999)))
+        p.money -= k
+        if k > 64:
+            days = (k >> 6) + self._rnd0(k >> 5)
+        else:
+            days = 1
+        self.state.Down += days
+        self.chmood((k >> 3) + self._rnd0(k >> 2) + 1)
+        result = (f"😴 Вы «взятиком» проспали ${k}...\n"
+                  f"Станция в дауне на {days} дн...")
+        if days > 4 and p.wtime > 0:
+            result += ("\n🔥 Развлекаясь, вы совсем забросили работу... "
+                       "и потеряли ее!")
+            self.fire()
+        return result
+
+    def set_autopilot(self, slot: int, value: int) -> str:
+        """Настройка автопилота (C++ меню 'T' case 3, FIDO_decoded:2950-2976):
+        slot 0..2 — Сисопка/займы/установка ОС (0=Вручную, 1=Да, 2=Нет);
+        slot 3 — период авто-антивируса в днях (0 = выключено)."""
+        if slot not in (0, 1, 2, 3):
+            return "❌ Неверный параметр автопилота"
+        if slot == 3:
+            self.state.auto_[3] = max(0, min(99, value))
+            return (f"✅ Автопроверка антивирусом: каждые "
+                    f"{self.state.auto_[3]} дн.")
+        value = max(0, min(2, value))
+        self.state.auto_[slot] = value
+        names = ["Сисопка", "Займы друзей", "Установка ОС"]
+        vals = ["Вручную", "Да", "Нет"]
+        return f"✅ {names[slot]}: {vals[value]}"
+
+    def get_autopilot(self) -> dict:
+        """Текущие настройки автопилота."""
+        vals = ["Вручную", "Да", "Нет"]
+        names = ["Сисопка", "Займы друзей", "Установка ОС"]
+        return {
+            "slots": [{"name": names[i], "value": self.state.auto_[i],
+                       "value_name": vals[self.state.auto_[i]]} for i in range(3)],
+            "antivirus_days": self.state.auto_[3],
+        }
+
+    def set_sysop(self, on: bool, bbs_name: str = "Моя BBS") -> str:
+        """Создать/прибить свою BBS (C++ меню 'B' case 2, FIDO_decoded:2661-2675):
+        k = min(modem + soft>>12, 20); создание: sysop=1, chrep(+k);
+        ликвидация: sysop=0, chrep(-k), chmood(-_rnd(k>>1)-3).
+        Адаптация бота: полноценная своя BBS не заводится — механика репутации
+        перенесена, имя BBS — декоративное."""
+        if self.state.game_over:
+            return self._game_over_message()
+        p = self.state.player
+        k = min(p.modem + (p.soft >> 12), 20)
+        if k < 0:
+            k = 0
+        if not on:
+            if not p.sysop:
+                return "❌ У вас нет своей BBS"
+            p.sysop = 0
+            self.chrep(-k)
+            self.chmood(-self._rnd0(k >> 1) - 3)
+            return (f"💀 {bbs_name} BBS ликвидирована.\n"
+                    f"Но вас еще долго будут доставать модемными звонками, "
+                    f"и это портит вам настроение. (репутация -{k})")
+        if p.sysop:
+            return "❌ У вас уже есть своя BBS"
+        p.sysop = 1
+        self.chrep(k)
+        return f"✅ Создана {bbs_name}! Вы её сисоп. (репутация +{k})"
+
+    def set_soft_percent(self, percent: int) -> str:
+        """Удалить часть софта (C++ меню 'S' case 4, FIDO_decoded:2685-2691):
+        сколько % софта оставить: soft *= k/100."""
+        if self.state.game_over:
+            return self._game_over_message()
+        p = self.state.player
+        percent = max(0, min(100, percent))
+        old = p.soft
+        p.soft = int(old * percent / 100.0)
+        return f"💾 Софт: {old}K -> {p.soft}K (оставлено {percent}%)"
 
     def get_bbs_list(self) -> List[Tuple[int, str, str]]:
         """Get list of BBSes with status"""
@@ -560,24 +1402,27 @@ class GameLogic:
         if p.modem < 0 or p.modem >= len(MODEM_SPEEDS):
             return {"error": "❌ У вас нет рабочего модема! Купите или почините модем."}
 
-        # Проверка, работает ли BBS
+        # Проверка, работает ли BBS (C++ 1500-1503)
         if bbs.down:
-            return {"error": "🔴 BBS временно не работает... Извините"}
+            return {"error": "🔴 BBS temporary down... Sorry"}
 
-        # Симуляция набора номера с задержкой на занятость
-        busy_time = random.randint(1, 50)
-        if busy_time > self.state.Time:
-            return {"error": "❌ Недостаточно времени (линия была занята)"}
-
+        # Симуляция набора: C++ 1495/1505-1513 — k=random(50) «BUSY»-минут,
+        # каждая тратит минуту Time; если Time кончился — не дозвонились
+        busy_time = random.randint(0, 49)  # C++: k=random(50)
+        if busy_time >= self.state.Time:
+            return {"error": "❌ Линия была занята — не дозвонились"}
         self.state.Time -= busy_time
+        # C++ 1635: alltime += t0-Time — время, потраченное на звонок
+        self.state.alltime += busy_time
 
-        # Проверка, забанен ли пользователь (twit)
+        # Проверка, забанен ли пользователь (twit) — C++ 1532-1536
+        # (после набора, как в оригинале)
         if bbs.mxtime == -1:
-            return {"error": "🚫 Вы TWIT! Сисоп забанил вас!"}
+            return {"error": "🚫 баня!!! Сисоп забанил вас (TWIT)!"}
 
-        # Первое подключение - сисоп приветствует
+        # Первое подключение - сисоп приветствует (C++ 1537-1540)
         if bbs.mxtime == 0:
-            bbs.time = bbs.mxtime = 20 + random.randint(0, 4) * 5  # 20-40 минут
+            bbs.time = bbs.mxtime = 20 + self._rnd0(5) * 5  # 20-40 минут
 
         # Установка времени сессии
         session_time = min(self.state.Time, bbs.time)
@@ -625,192 +1470,224 @@ class GameLogic:
 
         return f"═══════════════════════════════\n   {self.state.bbses[bbs_idx].name} BBS\n═══════════════════════════════"
 
+    def _transfer_session(self, k1: int, cps: int, con: int):
+        """Симуляция передачи (C++ session(), FIDO.CPP:1466-1479).
+        Каждая минута: шанс 1/(50+modem*10) — «плохая» минута (cps /= 2,
+        итерция повторяется); если cps <= con/100 — передача срывается
+        (возвращается прогресс p < 100). Тратит state.Time.
+        Возвращает (p, минут_использовано)."""
+        p = 100
+        bad = 0
+        i = 1
+        while i <= k1 and self.state.Time:
+            if k1:
+                p = i * 100 // k1
+            self.state.Time -= 1
+            cps >>= bad
+            i -= bad
+            if cps <= con // 100:
+                break  # C++: "Cancelled"
+            if self._rnd0(50 + self.state.player.modem * 10) == 0:
+                bad = 1
+            i += 1  # C++ for(...; i++) — инкремент после тела
+        return p, max(0, i - 1)
+
+    def _con_speed(self, bbs) -> int:
+        """C++ con=min(bps[you.modem], bps[bbs.modem]) (FIDO.CPP:1515)."""
+        p = self.state.player
+        user = MODEM_SPEEDS[p.modem] if 0 <= p.modem < len(MODEM_SPEEDS) else 2400
+        bbs_m = MODEM_SPEEDS[bbs.modem] if 0 <= bbs.modem < len(MODEM_SPEEDS) else 2400
+        return min(user, bbs_m)
+
     def bbs_upload(self, bbs_idx: int, session_time: int, cps: int) -> dict:
-        """Загрузить файлы на BBS"""
-        if bbs_idx >= len(self.state.bbses):
+        """Загрузка на BBS (C++ callBBS case 'U', FIDO.CPP:1558-1578 + 1603-1605):
+        u = min(cps*k*60>>10, soft - bbs.D - bbs.U); session(); bbs.U += u;
+        вирус: random(virus+1)==0 -> TWIT-бан (chmood/chrep);
+        репутация: chrep(u >> (9+(reput>>5)))."""
+        if bbs_idx < 0 or bbs_idx >= len(self.state.bbses):
             return {"error": "❌ Неверный BBS"}
 
         bbs = self.state.bbses[bbs_idx]
         p = self.state.player
 
-        # Расчёт максимальной загрузки: ваш софт - уже скачано с BBS - уже загружено на BBS
-        # Это предотвращает плохое соотношение загрузки/скачивания
-        max_upload_kb = p.soft - bbs.D - bbs.U
+        # C++ 1558: u = min(cps*k*60>>10, u1=soft - bbs.D - bbs.U)
+        u1 = p.soft - bbs.D - bbs.U
+        max_time_kb = (cps * session_time * 60) >> 10
+        u = min(max_time_kb, u1)
 
-        if max_upload_kb <= 0:
-            return {"error": "📊 Лимит соотношения Upload/Download! Сначала скачайте больше или загрузите в другое место."}
+        if u <= 0:
+            return {"error": "📊 0K send — нечего загружать "
+                             "(лимит соотношения Upload/Download)"}
 
-        # Расчёт сколько можно загрузить за доступное время
-        max_time_kb = (cps * session_time * 60) // 1024
-        upload_kb = min(max_upload_kb, max_time_kb)
+        # C++ 1563: k1 = u==u1 ? (u<<10)/(cps*60) : k
+        k1 = (u << 10) // (cps * 60) if u == u1 else session_time
 
-        if upload_kb <= 0:
-            return {"error": "⏰ Недостаточно времени для загрузки"}
+        # C++ 1564-1565: session(); при обрыве u масштабируется
+        con = self._con_speed(bbs)
+        pct, _minutes = self._transfer_session(k1, cps, con)
+        if pct != 100:
+            u = max(0, int(u * pct / 100.0))
 
-        # Расчёт фактически затраченного времени
-        if upload_kb == max_upload_kb:
-            time_taken = (upload_kb * 1024) // (cps * 60)
-        else:
-            time_taken = session_time
+        # C++ 1566-1567: bbs.time -= k1; bbs.U += u (ДО проверки вируса!)
+        bbs.time -= k1
+        bbs.U += u
+        self.state.alltime += k1  # C++ 1635: время передачи
 
-        # Проверка на загрузку вируса (катастрофа!)
-        if p.virus > 0 and random.randint(0, p.virus) > 0:
-            bbs.mxtime = -1  # Забанен!
-            p.mood -= (9 - (p.status * 2))
-            p.reput -= 5
-            self.state.Time -= time_taken
-            bbs.time -= time_taken
+        # C++ 1570-1576: if (random(virus+1)) -> бан; при virus=0 бросок
+        # всегда 0 -> бана НЕТ; шанс бана = virus/(virus+1)
+        if p.virus > 0 and random.randrange(p.virus + 1) != 0:
+            bbs.mxtime = -1
+            self.chmood(-(9 - (p.status << 1)))
+            self.chrep(-5)
             return {
-                "error": "💀 КАТАСТРОФА! Вы загрузили ВИРУС!\n"
-                        "🚫 Сисоп обнаружил его и сделал вас TWIT!\n"
-                        "😢 Ваша репутация серьёзно пострадала!\n"
-                        "⚠️ Никогда больше не возвращайтесь сюда!",
-                "time_taken": time_taken
+                "error": "💀 Вы загрузили на BBS зараженный файл, и сисоп "
+                         "сразу сделал вас twit!\n"
+                         "🚫 Сисоп забанил вас на этом BBS!",
+                "time_taken": k1,
+                "uploaded_kb": u,
             }
 
-        # Successful upload
-        bbs.U += upload_kb
-        self.state.Time -= time_taken
-        bbs.time -= time_taken
+        # C++ 1577: chrep(u >> (9+(reput>>5)))
+        shift = 9 + (p.reput >> 5)
+        rep_gain = u >> shift if shift >= 0 else u << (-shift)
+        self.chrep(rep_gain)
 
-        # Reputation increase (more for beginners, less for experts)
-        rep_gain = upload_kb >> (9 + (p.reput >> 5))
-        if rep_gain > 0:
-            p.reput += rep_gain
-
-        # Adjust BBS time limits based on ratio
-        ratio_bonus = (bbs.U - (bbs.D >> 2)) >> 8
-        bbs.mxtime += 5 * random.randint(0, max(0, ratio_bonus))
+        # C++ 1603-1605: mxtime += 5*random_(U-(D>>2)>>8), клип 5..180
+        ratio = (bbs.U - (bbs.D >> 2)) >> 8
+        bbs.mxtime += 5 * self._signed_rnd(ratio)
         bbs.mxtime = max(5, min(180, bbs.mxtime))
 
         return {
             "success": True,
-            "uploaded_kb": upload_kb,
-            "time_taken": time_taken,
+            "uploaded_kb": u,
+            "time_taken": k1,
             "cps_actual": cps,
             "rep_gain": rep_gain,
             "new_time_limit": bbs.mxtime
         }
 
     def bbs_download(self, bbs_idx: int, session_time: int, cps: int) -> dict:
-        """Скачать файлы с BBS"""
-        if bbs_idx >= len(self.state.bbses):
+        """Скачивание с BBS (C++ callBBS case 'D', FIDO.CPP:1579-1599 + 1603-1605):
+        u = min(cps*k*60>>10, bbs.soft, hdspace-soft-ossize); session();
+        bbs.soft-=u; bbs.D+=u; u=incsoft(u); chmood(u>>11);
+        1/10 — антивирус; lrandom(u)<(u>>5) — вирус."""
+        if bbs_idx < 0 or bbs_idx >= len(self.state.bbses):
             return {"error": "❌ Неверный BBS"}
 
         bbs = self.state.bbses[bbs_idx]
         p = self.state.player
 
-        # Расчёт свободного места на HDD
-        os_size = OS_INFO[p.os]["size"] if p.os < len(OS_INFO) else 0
+        # C++ 1579-1580
+        os_size = OS_INFO[p.os]["size"] if 0 <= p.os < len(OS_INFO) else 0
         free_space = p.hdspace - p.soft - os_size
+        max_time_kb = (cps * session_time * 60) >> 10
+        u = min(bbs.soft, free_space, max_time_kb)
 
-        if free_space <= 0:
-            return {"error": "💾 Нет свободного места на HDD!"}
+        if u <= 0:
+            # (В оригинале при hdspace < soft+osize u мог стать отрицательным
+            #  и «зачислить» софт в минус — явная ошибка C++; здесь защита)
+            return {"error": "📭 0K receive — нет файлов или нет места на HDD"}
 
-        # Расчёт сколько можно скачать
-        max_time_kb = (cps * session_time * 60) // 1024
-        download_kb = min(bbs.soft, free_space, max_time_kb)
+        # C++ 1581-1583
+        k1 = ((u << 10) // (cps * 60)
+              if (u == bbs.soft or u == free_space) else session_time)
 
-        if download_kb <= 0:
-            return {"error": "📭 Нет доступных файлов или недостаточно времени"}
+        # C++ 1584-1585: session(); при обрыве u масштабируется
+        con = self._con_speed(bbs)
+        pct, _minutes = self._transfer_session(k1, cps, con)
+        if pct != 100:
+            u = max(0, int(u * pct / 100.0))
 
-        # Calculate actual time taken
-        if download_kb == bbs.soft or download_kb == free_space:
-            time_taken = (download_kb * 1024) // (cps * 60)
-        else:
-            time_taken = session_time
+        # C++ 1586-1587
+        bbs.time -= k1
+        bbs.soft -= u
+        bbs.D += u
+        self.state.alltime += k1  # C++ 1635: время передачи
+        u = self.incsoft(u)
 
-        # Perform download
-        bbs.soft -= download_kb
-        bbs.D += download_kb
-        p.soft += download_kb
+        if not u:
+            return {"success": True, "downloaded_kb": 0, "time_taken": k1,
+                    "cps_actual": cps, "mood_gain": 0,
+                    "got_antivirus": False, "got_virus": False,
+                    "new_time_limit": bbs.mxtime}
 
-        self.state.Time -= time_taken
-        bbs.time -= time_taken
-
-        # Mood increase from getting software
-        mood_gain = download_kb >> 11
-        if mood_gain > 0:
-            p.mood = min(150, p.mood + mood_gain)
-
-        # Random chance to get antivirus
+        # C++ 1592-1598
+        self.chmood(u >> 11)
         got_antivirus = False
         if random.randint(0, 9) == 0:
-            p.antiv = Date(self.state.D.day(), self.state.D.month(), self.state.D.year())
+            p.antiv = self.state.D.clone()
             got_antivirus = True
-            p.mood = min(150, p.mood + 1)
-
-        # Random chance to get virus
+            self.chmood(1)
         got_virus = False
-        if random.randint(0, int(download_kb)) < (download_kb >> 5):
+        if u > 0 and self.lrandom(u) < (u >> 5):
             p.virus += 1
             got_virus = True
 
-        # Adjust BBS time limits based on ratio
-        ratio_bonus = (bbs.U - (bbs.D >> 2)) >> 8
-        bbs.mxtime += 5 * random.randint(0, max(0, ratio_bonus))
+        # C++ 1603-1605
+        ratio = (bbs.U - (bbs.D >> 2)) >> 8
+        bbs.mxtime += 5 * self._signed_rnd(ratio)
         bbs.mxtime = max(5, min(180, bbs.mxtime))
 
         return {
             "success": True,
-            "downloaded_kb": download_kb,
-            "time_taken": time_taken,
+            "downloaded_kb": u,
+            "time_taken": k1,
             "cps_actual": cps,
-            "mood_gain": mood_gain,
+            "mood_gain": u >> 11,
             "got_antivirus": got_antivirus,
             "got_virus": got_virus,
             "new_time_limit": bbs.mxtime
         }
 
     def bbs_read_echo(self, bbs_idx: int, echo_idx: int, session_time: int) -> dict:
-        """Читать эхоконференцию с BBS"""
-        if bbs_idx >= len(self.state.bbses):
+        """Читать эхо с BBS (C++ callBBS case 'M', FIDO.CPP:1607-1626):
+        j = traf*trafk; если времени меньше — частичное чтение
+        (read = k/j*100, усечение); k, Time, bbs.time тратятся;
+        событие эха с вероятностью read; ТОЛЬКО для неподключённых эхо."""
+        if bbs_idx < 0 or bbs_idx >= len(self.state.bbses):
             return {"error": "❌ Неверный BBS"}
-        if echo_idx >= len(self.state.echoes):
+        if echo_idx < 2 or echo_idx >= len(self.state.echoes):
             return {"error": "❌ Неверная эхоконференция"}
 
         bbs = self.state.bbses[bbs_idx]
         echo = self.state.echoes[echo_idx]
 
-        # Проверка доступности эхо на этом BBS
-        # Эхо 2-9 соответствуют bbs.ech[0-7]
-        if echo_idx < 2 or echo_idx > 9:
-            return {"error": "❌ Эхо недоступно на этом BBS"}
-
+        # C++ 1608-1612: на BBS доступны эхо 2..LE-1 из bbs.ech[]
         ech_idx = echo_idx - 2
-        if not bbs.ech[ech_idx]:
+        if ech_idx < 0 or ech_idx >= len(bbs.ech) or not bbs.ech[ech_idx]:
             return {"error": "❌ Эхо недоступно на этом BBS"}
 
-        # Calculate time to read
-        time_needed = int(echo.traf * echo.trafk)
+        if echo.stat:
+            return {"info": "ℹ️ Вы уже подключены к этому эхо локально "
+                            "(читайте его командой чтения эхо)"}
 
-        if echo.stat == 0:  # Not linked locally
-            if time_needed > session_time:
-                # Partial read
-                read_percent = (session_time / time_needed) * 100
-                time_taken = session_time
-            else:
-                # Full read
-                read_percent = 100
-                time_taken = time_needed
-
-            self.state.Time -= time_taken
-            bbs.time -= time_taken
-
-            # Random echo event if read enough
-            event_msg = ""
-            if random.randint(0, 99) < read_percent:
-                event_msg = echo.event(self.state.player)
-
-            return {
-                "success": True,
-                "echo_name": echo.name,
-                "read_percent": read_percent,
-                "time_taken": time_taken,
-                "event": event_msg
-            }
+        # C++ 1615-1617: j = traf*trafk (float)
+        j = echo.traf * echo.trafk
+        if session_time < j:
+            read_percent = int(session_time / j * 100) if j else 0  # C++ int-усечение
+            k1 = session_time
         else:
-            return {"info": "ℹ️ Вы уже подключены к этому эхо локально"}
+            read_percent = 100
+            k1 = int(j)
+
+        # C++ 1618: k-=k1; Time-=k1; bbs.time-=k1
+        self.state.Time -= k1
+        bbs.time -= k1
+        self.state.alltime += k1  # C++ 1635: время чтения через BBS
+        echo.read = read_percent  # C++ 1616-1617: read = процент
+
+        # C++ 1619: событие с вероятностью read
+        event_msg = ""
+        if random.randint(0, 99) < read_percent:
+            event_msg = echo.event(self)
+
+        return {
+            "success": True,
+            "echo_name": echo.name,
+            "read_percent": read_percent,
+            "time_taken": k1,
+            "event": event_msg
+        }
 
     def bbs_disconnect(self, bbs_idx: int) -> str:
         """Отключиться от BBS"""
@@ -837,24 +1714,29 @@ class GameLogic:
         return result
 
     def enroll_university(self, prof_idx: int) -> str:
-        """Поступление в университет"""
+        """Поступление в университет (C++ меню 'L' case 1, FIDO_decoded:2703-2717):
+        только июнь; tries>3 — отказ; бросок _rnd(навык)<30 — провал (tries++);
+        успех: sdays=-1, sprof=k, отсрочка army=1, выпуск 20.05 через 4 года.
+        C++ после поступления гоняет newday() — в боте день не прогоняется
+        (документированная адаптация)."""
         p = self.state.player
 
         # Проверка месяца (только июнь)
         if self.state.D.month() != 6:
-            return "❌ Поступление в университет только в июне!"
+            return "❌ Вступительные экзамены будут в июне!"
 
         # Проверка количества попыток
         if p.tries > 3:
-            return "❌ Попытайся в следующем году! (>3 попыток)"
+            return "❌ Попытайте счастья через год!"
 
-        # Проверка навыка (нужно >= 30)
-        skill_check = random.randint(0, p.skill[prof_idx])
+        # C++: if (_rnd(you.skill[k])<30) — бросок 0..навык-1
+        skill_check = self._rnd0(p.skill[prof_idx])
         if skill_check < 30:
             p.tries += 1
-            return f"❌ Не набрал проходной балл!\n📊 Попытка {p.tries}/3"
+            return f"❌ Вы не набрали проходной балл\n📊 Попытка {p.tries}"
 
-        # Успешное поступление!
+        # Успешное поступление (C++ 2710-2713: spay НЕ трогается —
+        # стипендия $30 установится 1 сентября; mark не инициализируется)
         p.sdays = -1  # Ожидание 1 сентября
         p.sprof = prof_idx
         if p.army:
@@ -862,41 +1744,40 @@ class GameLogic:
 
         # Дата выпуска через 4 года
         p.grad = Date(20, 5, self.state.D.year() + 4)
-        p.spay = -1  # Стипендия (отрицательное значение)
-        p.mark = 3.5  # Начальная оценка
 
-        return (f"🎓 Поздравляем! Вы поступили в университет!\n\n"
+        return (f"🎓 Ну вот вы и студент!\n\n"
                 f"📚 Специальность: {PROF_NAMES[prof_idx]}\n"
-                f"📅 Выпуск: май {p.grad.year()}\n"
-                f"🎖 Отсрочка от армии получена\n"
-                f"📖 Учёба начнётся 1 сентября")
+                f"📅 Учеба начнётся 1 сентября и закончится в мае {p.grad.year()}.\n"
+                f"         Если вас не выгонят раньше, разумеется.\n"
+                f"🎖 Отсрочка от армии получена")
 
     def enroll_courses(self, prof_idx: int) -> str:
-        """Поступление на курсы"""
+        """Поступление на курсы (C++ меню 'L' case 2, FIDO_decoded:2718-2724):
+        $100 первый взнос; spay=100 (платёж ЕЖЕМЕСЯЧНО); sdays=1;
+        graduation через 3 месяца; army==1 -> 3; mark НЕ инициализируется."""
         p = self.state.player
 
         # Проверка денег
         if p.money < 100:
-            return "❌ Недостаточно денег! Нужно $100"
+            return "❌ У вас нет даже $100 на первый взнос"
 
         # Оплата
         p.money -= 100
-        p.spay = 100  # Платные курсы
-        p.sdays = 1  # Сразу начинаются
+        p.spay = 100  # Плата за курсы — списывается в конце месяца
+        p.sdays = 1  # Учеба начинается сразу
         p.sprof = prof_idx
 
         # Дата окончания через 3 месяца
-        p.grad = Date(self.state.D.day(), self.state.D.month() + 3, self.state.D.year())
-        p.mark = 4.0  # Начальная оценка
+        p.grad = Date(self.state.D.day(), self.state.D.month() + 3,
+                      self.state.D.year())
 
         if p.army == 1:
             p.army = 3  # Теряем отсрочку
 
         return (f"📖 Вы записались на курсы!\n\n"
                 f"📚 Специальность: {PROF_NAMES[prof_idx]}\n"
-                f"💵 Оплачено: $100\n"
-                f"📅 Окончание: {p.grad}\n"
-                f"⏰ Учёба начинается сегодня!")
+                f"💵 Оплачено: $100 (далее $100/мес)\n"
+                f"📅 Окончание учебы через 3 месяца: {p.grad}")
 
     def set_study_intensity(self, intensity: int) -> str:
         """Установить интенсивность занятий"""
@@ -911,7 +1792,9 @@ class GameLogic:
         return f"📊 Интенсивность занятий установлена: {intensity}%"
 
     def quit_study(self) -> str:
-        """Бросить учёбу"""
+        """Бросить учёбу (C++ меню 'L' case 4, FIDO_decoded:2730-2731):
+        spay=0, sdays=0, grad=0, sprof=0; army==1 -> 3.
+        потери настроения в оригинале НЕТ."""
         p = self.state.player
 
         if not p.sprof:
@@ -921,18 +1804,14 @@ class GameLogic:
         old_prof = PROF_NAMES[p.sprof]
         p.spay = 0
         p.sdays = 0
-        p.grad = Date()
+        p.grad = Date(1, 1, 1980)  # "дата окончания не установлена" (C++: grad=0)
         p.sprof = 0
-        p.mark = 0.0
 
         # Потеря отсрочки от армии
         if p.army == 1:
             p.army = 3
 
-        # Небольшая потеря настроения
-        p.mood = max(0, p.mood - 5)
-
-        return f"📕 Вы бросили учёбу ({old_prof})\n😔 Настроение: -5"
+        return f"📕 Вы бросили учёбу ({old_prof})"
 
     def study_day(self) -> str:
         """Учёба в течение дня (вызывается автоматически)"""
@@ -942,38 +1821,15 @@ class GameLogic:
         if not p.sprof or p.sdays < 0:
             return ""
 
-        # ПРОВЕРКА СЕССИИ (ПЕРЕД учёбой, как в оригинале C++)
-        if p.spay < 0:  # Университет
-            # Конец сессии (25 января или 25 июня)
-            if (self.state.D.day() == 25 and self.state.D.month() == 1) or \
-               (self.state.D.day() == 25 and self.state.D.month() == 6):
+        # Обработка сессий (25.01/25.06, 2.01/1.06) выполняется в check_session(),
+        # который end_day вызывает после смены даты — как C++ studtime в newday.
+        # Здесь она дублироваться не должна (иначе двойное начисление стипендии/настроения).
 
-                if p.mark < 3.0:
-                    return self.expel_student("❌ Вы провалили сессию и отчислены!")
-                elif p.mark < 4.5:
-                    p.spay = -30
-                    p.mood = min(150, p.mood + 5)
-                    return "📖 Вы сдали сессию...\n💵 Стипендия: $30/мес"
-                elif p.mark < 5.0:
-                    p.spay = -40
-                    p.mood = min(150, p.mood + 10)
-                    return "📖 Вы сдали сессию хорошо!\n💵 Стипендия: $40/мес"
-                else:
-                    p.spay = -50
-                    p.mood = min(150, p.mood + 15)
-                    return "🎓 Вы сдали сессию отлично!\n💵 Стипендия: $50/мес"
-
-            # Начало сессии (2 января или 1 июня) - проверка допуска
-            if (self.state.D.day() == 2 and self.state.D.month() == 1) or \
-               (self.state.D.day() == 1 and self.state.D.month() == 6):
-
-                if p.mark < 2.5:
-                    return self.expel_student("❌ Вы не сдали зачёты и отчислены!")
-
-        # Проверка воскресенья
+        # Проверка воскресенья (C++ studtime, FIDO.CPP:2152):
+        # в воскресенье не учатся на курсах (spay>0) и в университете
+        # вне сессии (studper != 0)
         if self.state.D.weekday() == 6:
-            # Для платных курсов или в каникулы - выходной
-            if p.spay > 0 or studper(self.state.D) == 2:
+            if p.spay > 0 or (p.spay < 0 and studper(self.state.D) != 0):
                 return ""
 
         # Проверка каникул для университета
@@ -997,14 +1853,14 @@ class GameLogic:
 
         self.state.Time -= study_time
 
-        # Учёт усталости
-        effectiveness /= (1 + random.randint(0, p.tired >> 2) / 8.0)
+        # Учёт усталости (C++ 2180: d/=(1+_rnd(tired>>2)/8.0))
+        effectiveness /= (1 + self._rnd0(int(p.tired) >> 2) / 8.0)
 
-        # Рост навыков
+        # Рост навыков (C++ 2181: skill[sprof] += d*random(4); БЕЗ капа 255)
         skill_gain = effectiveness * random.randint(0, 3)
-        p.skill[p.sprof] = min(255, p.skill[p.sprof] + int(skill_gain))
+        p.skill[p.sprof] += int(skill_gain)
 
-        # Обновление средней оценки
+        # Обновление средней оценки (C++ 2182-2183)
         new_mark = 4.75 * effectiveness
         p.mark = (p.mark * p.sdays + new_mark) / (p.sdays + 1)
         p.sdays += 1
@@ -1015,13 +1871,13 @@ class GameLogic:
         elif p.mark < 2.0:
             p.mark = 2.0
 
-        # Усталость
-        p.tired += random.randint(0, study_time // 30)
+        # Усталость (C++ 2184: tired += _rnd(t/30) + (t>6*60 ? t/30-12 : 0))
+        p.tired += self._rnd0(study_time / 30)
         if study_time > 6 * 60:
-            p.tired += (study_time // 30 - 12)
+            p.tired += int(study_time / 30 - 12)
 
-        # Настроение
-        p.mood = max(0, p.mood - random.randint(0, p.tired >> 2) // 2)
+        # Настроение (C++ 2185: chmood(-_rnd(tired>>2)/2))
+        self.chmood(-int(self._rnd0(int(p.tired) >> 2) / 2))
 
         result = f"📚 Учёба: {study_time // 60}ч {study_time % 60}м\n"
         result += f"📊 Средний балл: {p.mark:.2f}\n"
@@ -1031,74 +1887,91 @@ class GameLogic:
         return warning + result
 
     def check_session(self) -> str:
-        """Проверка сессии (вызывается в end_day)"""
+        """Проверка сессии (C++ studtime 2153-2174, перенесена из studtime
+        в end_day — архитектурная адаптация бота).
+        Вызывается в end_day после смены даты."""
         p = self.state.player
 
-        # Только для университета
+        # Только для университета (C++: if (you.spay<0))
         if p.spay >= 0 or not p.sprof:
             return ""
 
         events = []
 
-        # Конец сессии (25 января или 25 июня)
+        # C++ 2320-2323 (newday): начало учёбы 1 сентября
+        if p.sdays == -1 and self.state.D.day() == 1 and self.state.D.month() == 9:
+            p.sdays = 1
+            p.spay = -30
+            events.append("🎓 Ну вот вы и студент! Учеба пошла.\n"
+                          "✏️ Вы не успели учиться в этом году.\n"
+                          "💵 Стипендия: $30/мес")
+            # C++: sdays==-1 больше не студент-«ожидатель» — сессии ниже
+            # недоступны до 1 сентября
+            return "\n".join(events)
+
+        # C++ 2151: if (sdays<0) return — до 1 сентября сессий нет
+        if p.sdays < 0:
+            return ""
+
+        # Конец сессии (C++ 2154-2169: D==25.01 || D==25.06)
         if (self.state.D.day() == 25 and self.state.D.month() == 1) or \
            (self.state.D.day() == 25 and self.state.D.month() == 6):
 
             if p.mark < 3.0:
-                # Отчисление
+                # Отчисление (C++ 2155-2157)
                 events.append(self.expel_student("❌ Вы не сдали сессию и отчислены из университета!"))
+                return "\n".join(events)
             elif p.mark < 4.5:
                 events.append("📖 Вы сдали сессию...\n💵 Стипендия: $30")
                 p.spay = -30
-                p.mood = min(150, p.mood + 5)
+                self.chmood(5)
             elif p.mark < 5.0:
                 events.append("📖 Вы сдали сессию хорошо и получили повышенную стипендию!\n💵 Стипендия: $40")
                 p.spay = -40
-                p.mood = min(150, p.mood + 10)
+                self.chmood(10)
             else:
                 events.append("🎓 Вы сдали сессию отлично и получили максимальную стипендию!\n💵 Стипендия: $50")
                 p.spay = -50
-                p.mood = min(150, p.mood + 15)
+                self.chmood(15)
 
-        # Начало сессии - проверка текущего среднего балла
+        # C++ 2170: if (studper(D)==2) return — каникулы
+        if studper(self.state.D) == 2:
+            return "\n".join(events)
+
+        # Начало сессии (C++ 2171-2174: D==2.01 || D==1.06, mark<2.5 — отчисление)
         if (self.state.D.day() == 2 and self.state.D.month() == 1) or \
            (self.state.D.day() == 1 and self.state.D.month() == 6):
 
             if p.mark < 2.5:
-                events.append(self.expel_student("❌ Вы не смогли сдать зачёты!\nВы отчислены из университета."))
+                events.append(self.expel_student("❌ Вы не смогли сдать зачёты!\n"
+                                                 "  Вы, наверное, не учитесь."))
 
-        # Начало учёбы 1 сентября
-        if p.sdays == -1 and self.state.D.day() == 1 and self.state.D.month() == 9:
-            p.sdays = 1
-            events.append("🎓 Начался учебный год! Добро пожаловать в университет!")
-
-        # Выплата стипендии
-        if p.spay < 0:
-            p.money += abs(p.spay)
+        # Стипендия/плата за курсы выплачиваются РАЗ В МЕСЯЦ в конце месяца
+        # (end_day, C++ newday: money -= spay), а не ежедневно
 
         return "\n".join(events)
 
     def expel_student(self, message: str = "") -> str:
-        """Отчисление студента"""
+        """Отчисление студента (C++ expel(), FIDO.CPP:1168-1173):
+        навык -10 (пол 0), chmood(-10-random(8)), сброс учёбы,
+        army==1 -> 3. mark НЕ сбрасывается (как в оригинале)."""
         p = self.state.player
 
-        # Потеря навыка
-        if p.skill[p.sprof] > 10:
-            p.skill[p.sprof] -= 10
-        else:
+        # Потеря навыка (C++: if ((skill-=10)<0) skill=0)
+        p.skill[p.sprof] -= 10
+        if p.skill[p.sprof] < 0:
             p.skill[p.sprof] = 0
 
-        # Потеря настроения
+        # Потеря настроения (C++: chmood(-10-random(8)))
         mood_loss = 10 + random.randint(0, 7)
-        p.mood = max(0, p.mood - mood_loss)
+        self.chmood(-mood_loss)
 
         # Сброс параметров
         old_prof = PROF_NAMES[p.sprof]
         p.spay = 0
         p.sdays = 0
-        p.grad = Date()
+        p.grad = Date(1, 1, 1980)  # "дата выпуска не установлена" (C++: grad=0)
         p.sprof = 0
-        p.mark = 0.0
 
         # Потеря отсрочки от армии
         if p.army == 1:
@@ -1162,16 +2035,19 @@ class GameLogic:
         if p.soft + os_size > p.hdspace:
             return "❌ Не хватает места на диске!"
 
-        # Проверка на ошибку установки (зависит от навыка программирования)
-        # Вероятность ошибки выше для сложных ОС
-        if os_idx > 0:
-            error_chance = 400 // (p.skill[1] + 1)
-            if random.randint(0, error_chance) == 0 and random.randint(0, 9) == 0:
-                self.state.Time -= install_time
-                return "❌ ОЙ!!! Пришлось переустанавливать систему...\nВремя потрачено, но установка не удалась."
+        # Установка поминутно, как C++ instOS (FIDO.CPP:1143-1150):
+        # каждая минута: _rnd(400/(skill+1)) != 0 && _rnd(10) == 0 -> ошибка.
+        # Новичок (skill=0): ~10% ошибки/минута; эксперт (skill>=399): 0%.
+        err_range = int(400 / (p.skill[1] + 1)) if os_idx > 0 else 0
+        for minute in range(install_time):
+            self.state.Time -= 1
+            if (err_range >= 2 and random.randrange(err_range) != 0
+                    and random.randint(0, 9) == 0):
+                return ("❌ ОЙ!!! Пришлось переустанавливать систему...\n"
+                        f"⏱ Времени затрачено: {minute + 1}мин, "
+                        "но установка не удалась.")
 
-        # Успешная установка
-        self.state.Time -= install_time
+        # Успешная установка (время уже списано поминутно)
         p.os = os_idx
 
         # Если была установка для работы
@@ -1183,90 +2059,91 @@ class GameLogic:
                 f"💾 Занято места: {os_size // 1024}MB")
 
     def check_viruses(self) -> dict:
-        """Проверить систему на вирусы"""
+        """Проверить систему на вирусы (C++ vircheck, FIDO.CPP:1650-1676).
+        Время: t = soft/(1024+comp*2048) минут (цикл t+1 раз);
+        вылечено: virus / (_rnd(возраст_AV>>3) + 1); lstscn = D."""
         p = self.state.player
 
-        # Проверка наличия антивируса
+        # Проверка наличия антивируса (C++: if (!you.antiv.date))
         if not p.antiv or not isinstance(p.antiv, Date) or not p.antiv.Date:
             return {"error": "❌ У вас нет антивируса!"}
 
-        # Расчёт времени проверки (зависит от объёма софта и мощности компьютера)
+        # Расчёт времени проверки (C++ 1654)
         check_time = p.soft // (1024 + p.comp * 2048)
         if check_time >= self.state.Time:
             return {"error": "❌ Недостаточно времени для проверки..."}
 
-        # Проверка
-        self.state.Time -= check_time
+        # C++ 1659-1664: цикл i=0..t — Time-- выполняется t+1 раз
+        self.state.Time -= check_time + 1
 
-        # Расчёт количества вылеченных вирусов
-        # Чем старее антивирус, тем меньше вылечит
-        antivirus_age = self.state.D - p.antiv
+        # C++ 1665: lstscn = D
+        self.state.last_vircheck = self.state.D.clone()
 
-        # Защита от отрицательного возраста (на случай некорректных данных)
-        if antivirus_age < 0:
-            antivirus_age = 0
-
-        # Вычисление количества вылеченных вирусов
-        # Для нового антивируса (age=0) вылечивает все вирусы
-        if antivirus_age == 0:
-            cured = p.virus
-        else:
-            age_factor = max(1, antivirus_age >> 3)  # Минимум 1
-            cured = p.virus // (random.randint(0, age_factor) + 1)
+        # C++ 1666: i = virus / (_rnd((D-antiv)>>3) + 1)
+        antivirus_age = max(0, self.state.D - p.antiv)
+        cured = p.virus // (self._rnd0(antivirus_age >> 3) + 1)
 
         if cured > 0:
             p.virus -= cured
 
-        # Предупреждение о старом антивирусе
+        # C++ 1671: D-antiv > 16 — предупреждение о старом AV
         old_warning = antivirus_age > 16
 
         return {
             "success": True,
-            "check_time": check_time,
+            "check_time": check_time + 1,
             "cured": cured,
             "old_warning": old_warning,
             "antivirus_age": antivirus_age
         }
 
     def get_job_offers(self) -> dict:
-        """Получить предложения работы из эхо JOB (с префиксом города)"""
+        """Предложения работы (C++ joffer, FIDO.CPP:1184-1233).
+        Гейт: «свежая» эха *JOB (newinfo(6): read > random(100));
+        n = random(6)+1 вакансий; профессия random(3)+1;
+        время = 2*60 + random(Stable?12:20)*30;
+        зарплата = время/60 * (30 + random_(навык-64)/64*5 + (комп-3)*5)."""
         p = self.state.player
 
-        # Проверка наличия новых сообщений в эхо JOB (индекс 6)
+        # C++: if (newinfo(6)) — прочитанная «свежо» *JOB
+        if not self.newinfo(6):
+            return {"error": f"❌ Свежей эхи {self.state.echoes[6].name} нет — "
+                             "сначала прочитайте её"}
+
         job_echo = self.state.echoes[6]
-        if job_echo.newm == 0:
-            return {"error": f"❌ Читайте эхо {job_echo.name} для поиска работы!"}
 
-        # Проверка специальных предложений для высоких навыков
-        # Переезд в США (программирование >= 128)
-        if p.skill[1] >= 128 and p.skill[1] >= p.skill[3] and random.randint(0, 4) == 0:
-            return {
-                "special": "usa",
-                "message": ("🇺🇸 СПЕЦИАЛЬНОЕ ПРЕДЛОЖЕНИЕ!\n\n"
-                           "Вы можете переехать на постоянную работу в США.\n"
-                           "Начальная зарплата - $5000 в месяц.\n\n"
-                           "⚠️ Это завершит игру!")
-            }
+        # C++ 1192-1203: специальные предложения при навыке >= 4096 (1/5)
+        if max(p.skill[1], p.skill[3]) >= 4096 and random.randint(0, 4) == 0:
+            if p.skill[1] > p.skill[3] or (p.skill[1] > 4096 and p.money < 1000):
+                return {
+                    "special": "usa",
+                    "message": ("🌟 СПЕЦИАЛЬНОЕ ПРЕДЛОЖЕНИЕ!\n\n"
+                                "Известная фирма!\n"
+                                "Вы можете переехать на постоянную работу в США.\n"
+                                "Начальная зарплата - $5000 в месяц.\n\n"
+                                "⚠️ Согласие завершит игру!")
+                }
+            elif p.money > 1000:
+                return {
+                    "special": "shop",
+                    "message": ("🌟 СПЕЦИАЛЬНОЕ ПРЕДЛОЖЕНИЕ!\n\n"
+                                "Известная фирма!\n"
+                                "Вы можете открыть собственную торговую фирму.\n\n"
+                                "⚠️ Согласие завершит игру!")
+                }
 
-        # Открыть свой магазин (торговля >= 128 и деньги > 1000)
-        if p.skill[3] >= 128 and p.money > 1000 and random.randint(0, 4) == 0:
-            return {
-                "special": "shop",
-                "message": ("🏪 СПЕЦИАЛЬНОЕ ПРЕДЛОЖЕНИЕ!\n\n"
-                           "Вы можете открыть собственную торговую фирму.\n\n"
-                           "⚠️ Это завершит игру!")
-            }
-
-        # Генерация обычных предложений работы
-        num_offers = random.randint(1, 6)
+        # C++ 1205-1217: генерация вакансий
+        num_offers = random.randint(1, 6)  # C++: random(6)+1
         offers = []
 
         for _ in range(num_offers):
-            prof = random.randint(1, 3)  # 1=Programming, 2=Hardware, 3=Trading
-            work_time = 2 * 60 + random.randint(0, 12 if self.state.Stable else 20) * 30
+            prof = random.randint(1, 3)  # C++: random(3)+1
+            # C++: vars[k][1]=2*60+random(Stable?12:20)*30
+            work_time = 2 * 60 + random.randint(0, (12 if self.state.Stable else 20) - 1) * 30
 
-            # Расчёт зарплаты
-            skill_factor = max(0, p.skill[prof] - 64) / 64.0 * 5
+            # C++: vars[k][0]=время/60*(30+random_(навык-64)/64*5+(комп-3)*5)
+            # random_ сохраняет знак (навык может быть < 64)
+            skill_factor = self._signed_rnd(p.skill[prof] - 64) / 64.0 * 5
             comp_factor = (p.comp - 3) * 5
             salary = int(work_time / 60.0 * (30 + skill_factor + comp_factor))
 
@@ -1276,33 +2153,40 @@ class GameLogic:
                 "work_time": work_time
             })
 
+        # C++ 1206: после просмотра — эха «съедена»
+        job_echo.read = 0
+
         return {
             "success": True,
             "offers": offers
         }
 
     def accept_job(self, offer: dict) -> str:
-        """Принять предложение работы"""
+        """Принять предложение работы (C++ joffer 1220-1224 + newjob 1175-1180).
+        Собеседование: если income + random(80) + навык/8 + random_(навык/4)
+        + _rnd(комп*10) < зарплата — отказ.
+        Отклонение: в C++ принятие требует дня (Down=1, newday()) — в боте
+        день НЕ прогоняется (документированная адаптация модели действий)."""
         p = self.state.player
 
-        # Проверка на собеседование
-        interview_score = (p.income + random.randint(0, 80) +
-                          p.skill[offer["profession"]] // 8 +
-                          random.randint(0, p.skill[offer["profession"]] // 4) +
-                          random.randint(0, p.comp * 10))
+        # C++ 1222: проверка «уговоров» на собеседовании
+        interview_score = (p.income + random.randint(0, 79) +
+                           p.skill[offer["profession"]] // 8 +
+                           self._signed_rnd(p.skill[offer["profession"]] // 4) +
+                           self._rnd0(p.comp * 10))
 
         if interview_score < offer["salary"]:
-            return "❌ Вы не прошли собеседование!"
+            return "❌ Вы не слишком уговорились"
 
-        # Выплата за отработанные дни на старой работе
+        # C++ newjob: расчёт за отработанные дни старой работы (wdays>7)
         if p.wdays > 7:
-            final_pay = int(p.income * (p.wdays % 30) / 30.0)
+            final_pay = int(p.income * float(p.wdays % 30) / 30)
             p.money += final_pay
             payout_msg = f"\n💵 Выплата за отработанные дни: ${final_pay}"
         else:
             payout_msg = ""
 
-        # Смена работы
+        # C++ newjob: ftime+=wtime; wtime=новое; ftime-=wtime; сбросы
         old_job = PROF_NAMES[p.wprof] if p.wprof else "нет"
         p.ftime += p.wtime
         p.wtime = offer["work_time"]
@@ -1311,7 +2195,7 @@ class GameLogic:
         p.income = offer["salary"]
         p.wdays = 0
         p.osreq = 0
-        p.wdate = Date()
+        p.wdate = Date(1, 1, 1980)  # "дедлайн не установлен" (C++: wdate=0)
 
         return (f"✅ Вы приняты на работу!\n\n"
                 f"📋 Старая работа: {old_job}\n"
@@ -1319,10 +2203,12 @@ class GameLogic:
                 f"💵 Зарплата: ${p.income}/месяц\n"
                 f"⏰ Рабочее время: {p.wtime // 60}ч {p.wtime % 60}м/день"
                 f"{payout_msg}")
-
     def accept_special_offer(self, offer_type: str) -> dict:
-        """Принять специальное предложение работы (завершает игру)"""
+        """Принять специальное предложение работы (C++ joffer 1192-1202:
+        final() — конец игры). Бот-адаптация: статус конца сохраняется
+        в state.game_over."""
         p = self.state.player
+        self.state.game_over = f"special_{offer_type}"
 
         if offer_type == "usa":
             # Переезд в США
@@ -1341,6 +2227,7 @@ class GameLogic:
                     f"• Навык программирования: {p.skill[1]}\n"
                     f"• Деньги: ${p.money}\n\n"
                     "Игра окончена! Вы достигли одной из лучших концовок!"
+                    + self._final_stats()  # C++ 1196: final()
                 )
             }
         elif offer_type == "shop":
@@ -1359,53 +2246,40 @@ class GameLogic:
                     f"• Навык торговли: {p.skill[3]}\n"
                     f"• Стартовый капитал: ${p.money}\n\n"
                     "Игра окончена! Вы достигли одной из лучших концовок!"
+                    + self._final_stats()  # C++ 1201: final()
                 )
             }
         else:
             return {"error": "❌ Неизвестный тип предложения"}
 
     def quit_job(self) -> str:
-        """Уволиться с работы"""
+        """Уволиться по собственному (C++ меню 'J' case 2 -> newjob(0,0,0),
+        FIDO.CPP:2697): расчёт за отработанные дни (wdays>7), сброс работы.
+        Штрафов репутации/навыка/настроения в оригинале НЕТ."""
         p = self.state.player
 
         if p.wprof == 0:
             return "❌ Вы не работаете"
 
-        # Потеря репутации
-        rep_loss = random.randint(5, 15)
-        p.reput = max(0, p.reput - rep_loss)
-
-        # Потеря навыка
-        skill_loss = 15
-        p.skill[p.wprof] = max(0, p.skill[p.wprof] - skill_loss)
-
-        # Потеря настроения
-        mood_loss = 15 + random.randint(0, int(p.income / (p.wtime / 60.0) / 8))
-        p.mood = max(0, p.mood - mood_loss)
-
-        # Выплата за отработанные дни
-        if p.wdays > 7:
-            final_pay = int(p.income * (p.wdays % 30) / 30.0)
-            p.money += final_pay
-            payout_msg = f"\n💵 Выплата за отработанные дни: ${final_pay}"
-        else:
-            payout_msg = ""
-
         old_job = PROF_NAMES[p.wprof]
 
-        # Сброс параметров работы
+        # C++ newjob(0,0,0): расчёт, если wdays>7
+        payout_msg = ""
+        if p.wdays > 7:
+            final_pay = int(p.income * float(p.wdays % 30) / 30)
+            p.money += final_pay
+            payout_msg = f"\n💵 Выплата за отработанные дни: ${final_pay}"
+
+        # C++ newjob: ftime+=wtime; wtime=0; ftime-=0; сбросы
         p.ftime += p.wtime
         p.wtime = 0
-        p.wdays = 0
-        p.income = 0
         p.wprof = 0
+        p.income = 0
+        p.wdays = 0
         p.osreq = 0
+        p.wdate = Date(1, 1, 1980)  # C++: wdate=0
 
-        return (f"📕 Вы уволились с работы: {old_job}\n"
-                f"😢 Настроение: -{mood_loss}\n"
-                f"📉 Репутация: -{rep_loss}\n"
-                f"📉 Навык {old_job}: -{skill_loss}"
-                f"{payout_msg}")
+        return f"📕 Вы уволились с работы: {old_job}{payout_msg}"
 
     def check_army_draft(self) -> str:
         """Проверка автоматического призыва в январе/июне"""
@@ -1444,144 +2318,154 @@ class GameLogic:
         return {"drafted": False, "military_office": False}
 
     def military_office_bribe(self, amount: int) -> dict:
-        """Попытка взятки в военкомате"""
+        """Взятка в военкомате (C++ FIDO.CPP:2338-2353):
+        деньги берутся сотнями (k = amount/100, money -= k*100);
+        ДВА независимых броска: _rnd(k)>=20 — полное освобождение (army=0);
+        иначе _rnd(k)>5 — отсрочка (army=2); иначе — конец игры."""
         p = self.state.player
 
         # Проверка денег
         if p.money < amount:
             return {"error": "❌ Недостаточно денег!"}
 
-        # Списываем деньги
-        p.money -= amount
-
-        # Проверка успеха (в сотнях долларов)
+        # Списываем деньги (C++: k — в сотнях, money -= k*100)
         k = amount // 100
-        success = random.randint(0, k)
+        p.money -= k * 100
 
-        if success >= 20:
-            # Полное освобождение
+        if k <= 0:
+            # C++: _rnd(0)=0 — обе проверки провалены
+            self.state.game_over = "army"
+            return {
+                "success": False,
+                "message": "❌ Попытка не удалась! Ты не смог договориться...\n\n"
+                           "🪖 *Тебя забрали в армию.*\n\n*ИГРА ОКОНЧЕНА*"
+            }
+
+        # C++: if (_rnd(k)>=20) army=0; else if (_rnd(k)>5) army=2; else oblom
+        if self._rnd0(k) >= 20:
             p.army = 0
             return {
                 "success": True,
                 "freed": True,
-                "message": "✅ Отстань, не приставай ко мне и нас нисколько!\n\n🎉 *Вы полностью освобождены от армии!*"
+                "message": "✅ Отстань, не приставай ко мне и нас нисколько!\n\n"
+                           "🎉 *Вы полностью освобождены от армии!*"
             }
-        elif success > 5:
-            # Временная отсрочка
+        elif self._rnd0(k) > 5:
             p.army = 2
             return {
                 "success": True,
                 "freed": False,
-                "message": "⏳ Ладно, тебя оставим на следующий призыв.\n\n⚠️ Вы получили временную отсрочку."
+                "message": "⏳ Ладно, тебя оставим на следующий призыв.\n\n"
+                           "⚠️ Вы получили временную отсрочку."
             }
         else:
-            # Провал - армия
+            # Провал - армия (C++: goto oblom -> quit(2))
+            self.state.game_over = "army"
             return {
                 "success": False,
-                "message": "❌ Попытка не удалась! Ты не смог договориться, и вот итог твой...\n\n🪖 *Тебя забрали в армию.*\n\n*ИГРА ОКОНЧЕНА*"
+                "message": "❌ Попытка не удалась! Ты не смог договориться, "
+                           "и вот итог твой...\n\n🪖 *Тебя забрали в армию.*\n\n"
+                           "*ИГРА ОКОНЧЕНА*"
             }
 
     def military_office_friends(self) -> dict:
-        """Попытка помощи друзей в военкомате"""
+        """Помощь друзей в военкомате (C++ FIDO.CPP:2354-2357):
+        if (_rnd(friends)) — «на сей раз отстанешь» (army НЕ меняется,
+        в следующем апреле/октябре повестка может прийти снова);
+        иначе — конец игры."""
         p = self.state.player
 
-        # Проверка успеха (зависит от количества друзей)
-        if p.friends > 0 and random.randint(0, p.friends - 1) > 0:
-            # Успех - временная отсрочка
-            p.army = 2
+        # C++: if (_rnd(you.friends)) {отсрочка-болтовня; break;} else oblom
+        if self._rnd0(p.friends):
             return {
                 "success": True,
-                "message": "✅ На сей раз ты не досидишься, но позже тебе позвонят снова потом...\n\n⚠️ Вы получили временную отсрочку."
+                "message": "✅ На сей раз ты не досидишься, но позже тебе "
+                           "позвонят снова потом...\n\n"
+                           "⚠️ Повестка может прийти снова (армия не списана)."
             }
         else:
-            # Провал - армия
+            self.state.game_over = "army"
             return {
                 "success": False,
-                "message": "❌ Нет, никто не смог тебя спасти...\n\n🪖 *Тебя забрали в армию.*\n\n*ИГРА ОКОНЧЕНА*"
+                "message": "❌ Нет, никто не смог тебя спасти...\n\n"
+                           "🪖 *Тебя забрали в армию.*\n\n*ИГРА ОКОНЧЕНА*"
             }
 
     def mailtime(self) -> list:
-        """Обработка почты и эхоконференций (вызывается ежедневно)"""
+        """Обработка почты и эхоконференций (C++ mailtime, FIDO.CPP:2202-2285).
+        Вызывается ежедневно из end_day."""
         p = self.state.player
+        st = self.state
         events = []
         lost = 0
 
-        # Массив вероятностей [+] для каждого Style (из оригинала C++)
-        PROB_PLUS = [0, 1, 4, 8]  # Read-only, Пассивный, Активный, Flame
-
-        # 1. Сброс времени и добавление софта на BBS
-        for bbs in self.state.bbses:
+        # 1. Сброс времени и приток софта на BBS (C++ 2206-2207)
+        for bbs in st.bbses:
             bbs.time = bbs.mxtime
             bbs.soft += random.randint(0, 150 * (bbs.modem + 1))
 
-        # 2. Обработка эхоконференций
-        for i, echo in enumerate(self.state.echoes):
-            # Сброс [+] каждый месяц (если день совпадает с датой начала игры)
-            if self.state.D.day() == self.state.SD.day() and echo.stat != 2 and echo.izverg and random.randint(0, 3) == 0:
+        # 2. Обработка эхоконференций (C++ 2208-2262)
+        for i, echo in enumerate(st.echoes):
+            # Сброс [+] раз в месяц: модератор «прощает» (C++ 2209-2213)
+            if (st.D.day() == st.SD.day() and echo.stat != 2
+                    and echo.izverg and random.randint(0, 3) == 0):
                 echo.plus = 0
                 events.append(f"✅ Модератор {echo.name} простил вам старые [+]")
 
-            # Снижение счетчика read на 25
+            # Снижение счётчика read на 25 (C++ 2214)
             echo.read = max(0, echo.read - 25)
 
-            if echo.stat > 0:  # Активное эхо
-                if not self.state.Down:
-                    # Модерируемые эхо (stat == 2)
+            if echo.stat:  # Активное эхо
+                if not st.Down:
                     if echo.stat == 2:
+                        # Модерируемое эхо (C++ 2218-2225)
                         if not echo.read:
-                            # Траффик падает если не читали
-                            echo.traf *= (5.0 - self.state.Style + random.randint(0, 4)) / 10
-
+                            # Не читали — трафик падает (C++ 2219, int-усечение)
+                            echo.traf = int(echo.traf *
+                                            (5.0 - st.Style + random.randint(0, 4)) / 10)
                         if echo.traf <= 2:
-                            # Эхо закрылось!
-                            events.append(f"❌ Модерируемая эхо {echo.name} закрылась! Траффик упал до 0.")
-                            # Удаление эхо
-                            self.state.echoes.pop(i)
-                            p.mood -= 10
-                            p.reput -= 4 + self.state.Style
+                            # Эхо закрылось: delecho(i); chmood(-10);
+                            # chrep(-4-Style) (C++ 2220-2223)
+                            events.append(f"❌ Модерируемая эхо {echo.name} "
+                                          f"закрылась! Траффик упал до 0.")
+                            if i > 10:
+                                # C++ delecho: своё эхо — moder--
+                                p.moder = max(0, p.moder - 1)
+                            st.echoes.pop(i)
+                            self.chmood(-10)
+                            self.chrep(-4 - st.Style)
                             break
                     else:
-                        # Обычные эхо
-                        if i > 0:  # Не NETMAIL
-                            echo.traf += random.randint(-3, 5)
+                        # Обычные эхо (C++ 2226-2231)
+                        if i:
+                            echo.traf += random.randint(-3, 2)
                             if echo.traf <= 2:
                                 echo.traf = random.randint(5, 9)
+                        # C++ 2228-2230: (mark<2 || points) && _rnd(new1)+1>newm
+                        # -> moderatorial()
+                        if ((echo.mark < 2 or p.points)
+                                and self._rnd0(echo.new1) + 1 > echo.newm):
+                            ev = self._moderatorial(echo)
+                            if ev:
+                                events.append(ev)
 
-                        # Модераторская проверка
-                        if (echo.mark < 2 or p.points > 0) and random.randint(0, echo.new1) + 1 > echo.newm:
-                            # Проверка получения [+]
-                            chance = PROB_PLUS[self.state.Style] * echo.izverg * (1 + random.randint(0, p.points) / 32.0)
-                            if random.randint(0, 99) < chance:
-                                echo.plus += 1
-                                p.reput -= 2
-                                p.mood -= (2 << echo.plus)
+                    # Сообщение в NETMAIL от прочитанного (C++ 2232-2233)
+                    if (i and self._rnd0(echo.new1) + 1 > echo.newm
+                            and self._rnd0(st.Style)):
+                        st.echoes[0].msg += 1
+                        st.echoes[0].newm += 1
+                        st.echoes[0].new1 += 1
 
-                                if echo.plus == 1:
-                                    events.append(f"⚠️ [+] от модератора {echo.name}!")
-                                elif echo.plus == 2:
-                                    events.append(f"⚠️ [++] от модератора {echo.name}! Будьте осторожнее!")
-                                elif echo.plus >= 3:
-                                    # Отключение от эхо на 92 дня
-                                    echo.stat = 0
-                                    echo.dl = self.state.D + 92
-                                    p.reput -= 5
-                                    events.append(f"🔴 [!!!] Вы отключены от {echo.name} до {echo.dl.day()}.{echo.dl.month()}.{echo.dl.year()}!")
-
-                    # Добавление сообщений в NETMAIL от других эхо
-                    if i > 0 and random.randint(0, echo.new1) + 1 > echo.newm and random.randint(0, self.state.Style) > 0:
-                        self.state.echoes[0].msg += 1
-                        self.state.echoes[0].newm += 1
-                        self.state.echoes[0].new1 += 1
-
-                    # Ограничение траффика
-                    if i > 0 and echo.traf >= 1000:
+                    # Ограничение трафика (C++ 2234-2235: echodescr[i]!=NULL
+                    # — только для 11 встроенных эхо)
+                    if i <= 10 and echo.traf // 2 >= 1000:
                         echo.traf = 1800
 
-                    # Новые сообщения
+                    # Новые сообщения (C++ 2236-2237)
                     echo.newm += echo.traf // 2
                     echo.msg += echo.traf // 2
 
-                    # Лимиты сообщений
+                    # Лимиты сообщений (C++ 2238-2243)
                     lim = (echo.traf // 200 + 1) * 100
                     if echo.msg > lim:
                         echo.msg = lim
@@ -1592,97 +2476,157 @@ class GameLogic:
 
                     echo.new1 = echo.newm
             else:
-                # Неактивное эхо
-                if echo.dl == self.state.D:
+                # Неактивное эхо (C++ 2247-2261)
+                if echo.dl == st.D:
                     echo.plus = 0
 
-                # Поинты запрашивают подключение
-                if random.randint(0, p.points) > random.randint(0, 15) and echo.plus < 3 and not self.state.Down and i > 1:
-                    events.append(f"📡 Ваши поинты запрашивают подключение к {echo.name}")
-                    # В оригинале тут можно автоматически подключиться, но это требует UI
+                # Поинты просят подписки (C++ 2249-2259)
+                if (self._rnd0(p.points) > self._rnd0(16) and echo.plus < 3
+                        and not st.Down and i > 1):
+                    events.append(f"📡 Поинты просят подписаться на {echo.name}")
+                    # C++ auto_[0]: 0=меню (в боте — только уведомление),
+                    # 1=авто-подписка, 2=нет
+                    if st.auto_[0] == 1:
+                        self.link_echo(i)
+                    if not echo.stat and st.auto_[0] == 1:
+                        # Отказ/неудача — поинты уходит (C++ 2256-2259):
+                        # points *= (8-_rnd(7))/10; local.traf масштабируется;
+                        # chrep(-потеря*(5+random(2)))
+                        d = p.points
+                        p.points = int(d * (8 - self._rnd0(7)) / 10.0)
+                        if d:
+                            st.echoes[1].traf = int(st.echoes[1].traf * p.points / d)
+                        lost_pts = d - p.points
+                        if lost_pts:
+                            self.chrep(-lost_pts * (5 + random.randint(0, 1)))
+                        events.append(f"😞 Поинты вас покинули: {d} -> {p.points}")
 
-        if self.state.Down:
-            return events
+        # C++ 2263: if (Down) goto all — пропускаем всё до строки 2284
+        if not st.Down:
+            # 3. Потерянные сообщения (C++ 2264-2267)
+            if lost:
+                mood_loss = (self._rnd0(lost) >> 1) % 30
+                self.chmood(-mood_loss)
+                events.append(f"😢 Вы не успели прочесть все письма, "
+                              f"и это портит ваше настроение (-{mood_loss})")
 
-        # 3. Потерянные сообщения
-        if lost > 0:
-            mood_loss = (random.randint(0, lost) >> 1) % 30
-            p.mood -= mood_loss
-            events.append(f"😢 Вы не успели прочесть все письма, и это портит ваше настроение (-{mood_loss})")
+            # (C++ 2268: chktrf(traf) — мёртвый код: traf всегда 0)
 
-        # 4. Автоматическое чтение эхо для Point+
-        if p.status > 0 and not self.state.Down:
-            # Автоматическое чтение эхо
-            # В оригинале тут вызов echread(0), но это требует UI
-            pass
+            # 4. Уведомление о непрочитанных (C++ 2269-2270: status && !Down
+            #    -> echread(0) — в оригинале это ОТКРЫТИЕ интерфейса читалки
+            #    (au=0: поиск эха с newm && mark<2, затем интерактивный выбор);
+            #    игрок читает вручную. Бот-адаптация: уведомление.)
+            if p.status:
+                unread = [e.name for e in st.echoes
+                          if e.stat and e.newm and not (e.mark & 2)]
+                if unread:
+                    shown = ", ".join(unread[:5])
+                    more = "..." if len(unread) > 5 else ""
+                    events.append(f"📬 Непрочитанные эха: {shown}{more}")
 
-        # 5. Настроение от поинтов
-        if p.points > 0:
-            mood_gain = random.randint(0, p.points >> 3)
-            if mood_gain > 0:
-                p.mood = min(150, p.mood + mood_gain)
+            # 5. Настроение от поинтов (C++ 2271: chmood(_rnd(points>>3)))
+            self.chmood(self._rnd0(p.points >> 3))
 
-        # 6. Софт для сисопов
-        if p.sysop:
-            soft_kb = random.randint(0, 150 * (p.modem + 1))
-            p.soft += soft_kb
-            if random.randint(0, soft_kb) < (soft_kb >> 3):
-                p.virus += 1
+            # 6. Софт для своих BBS (C++ 2272-2282: incsoft + вирус + время)
+            if p.sysop:
+                soft_kb = random.randint(0, 150 * (p.modem + 1))
+                soft_kb = self.incsoft(soft_kb)
+                if soft_kb > 0 and random.randrange(soft_kb) < (soft_kb >> 3):
+                    p.virus += 1
+                spent = int(soft_kb * 0.1 + random.randint(0, 19))
+                st.Time -= spent
+                if st.Time < 0:
+                    mood_loss = (self._rnd0(-st.Time) >> 1) % 30
+                    self.chmood(-mood_loss)
+                    events.append(f"😢 Вы не успели следить за своим BBS, "
+                                  f"и это портит настроение (-{mood_loss})")
+                    st.Time = 1
 
-            time_spent = int(soft_kb * 0.1 + random.randint(0, 19))
-            self.state.Time -= time_spent
-
-            if self.state.Time < 0:
-                mood_loss = (random.randint(0, -self.state.Time) >> 1) % 30
-                p.mood -= mood_loss
-                events.append(f"😢 Вы не успели следить за своим BBS, и это портит настроение (-{mood_loss})")
-                self.state.Time = 1
+        # C++ 2284: if (Time<6*60) tired += (6*60-Time)/60
+        if st.Time < 6 * 60:
+            p.tired += (6 * 60 - st.Time) / 60.0
 
         return events
 
+    def _moderatorial(self, echo) -> str:
+        """C++ echo::moderatorial (FIDO.CPP:1304-1326): шанс
+        prob[Style]*izverg*(1+_rnd(points)/32); plus++; chrep(-2),
+        при plus==3 — отключение на 92 дня и chrep(-7); chmood(-(2<<plus)).
+        prob[]={0,1,4,8} по Style."""
+        st = self.state
+        p = st.player
+        PROB = [0, 1, 4, 8]
+        chance = PROB[st.Style] * echo.izverg * (1 + self._rnd0(p.points) / 32.0)
+        if random.randint(0, 99) < chance:
+            echo.plus += 1
+            st.pluses += 1  # C++ 1310: pluses++ (статистика для final())
+            d = -2
+            if echo.plus == 3:
+                echo.stat = 0
+                echo.dl = st.D + 92
+                d -= 5
+                msg = (f"🔴 [!!!] Модератор {echo.name} отключил вас "
+                       f"до {echo.dl.day()}.{echo.dl.month()}.{echo.dl.year()}!")
+            elif echo.plus == 1:
+                msg = f"⚠️ [+] от модератора {echo.name}!"
+            else:
+                msg = f"⚠️ [++] от модератора {echo.name}! Будьте осторожнее!"
+            self.chrep(d)
+            self.chmood(-(2 << echo.plus))
+            return msg
+        return ""
+
     def check_economic_crisis(self) -> list:
-        """Проверка экономических кризисов (только для нестабильной страны)"""
+        """Экономические кризисы (C++ newday, FIDO.CPP:2406-2420) — только
+        в нестабильной стране (!Stable):
+        финансы 1/60 (money>300): l=lrandom(money>>1)+50,
+          chmood(-l/money*32) — по СТАРЫМ деньгам, затем money-=l;
+        работа 1/50: wdays=0, chmood(-10), newjob(0,0,0) — wdays обнулён ДО
+          newjob, поэтому расчёт за дни НЕ начисляется;
+        иначе (else-if) урезание зарплаты 1/40: k=random(50)+1,
+          chmood(-(k>>2)), income*=1-k/100."""
         p = self.state.player
+        st = self.state
         events = []
 
-        # Кризисы только в нестабильной стране
-        if self.state.Stable:
+        # Кризисы только в нестабильной стране (C++ 2406)
+        if st.Stable:
             return events
 
-        # 1. Финансовый кризис (шанс 1 из 60)
+        # 1. Финансовый кризис (C++ 2407-2410)
         if random.randint(0, 59) == 0 and p.money > 300:
-            loss = random.randint(50, p.money // 2)
+            loss = self.lrandom(p.money >> 1) + 50  # C++: lrandom(money>>1)+50
+            # C++ 2409: chmood(-l/you.money*32.0) — ДО money-=l (старые деньги)
+            mood_loss = int(loss / p.money * 32.0)
+            self.chmood(-mood_loss)
             p.money -= loss
-            mood_loss = int(loss / p.money * 32.0) if p.money > 0 else 10
-            p.mood -= mood_loss
             events.append(f"💥 *Финансовый кризис!*\n\n"
-                        f"Из-за финансового кризиса вы потеряли ${loss}\n"
-                        f"😢 Настроение: -{mood_loss}")
+                          f"Из-за финансового кризиса вы потеряли ${loss}\n"
+                          f"😢 Настроение: -{mood_loss}")
 
-        # 2. Экономический кризис - потеря работы (шанс 1 из 50)
-        if p.wprof and random.randint(0, 49) == 0:
-            old_job = PROF_NAMES[p.wprof]
-            p.wprof = 0
-            p.wdays = 0
-            p.income = 0
-            p.wtime = 0
-            p.mood -= 10
-            events.append(f"💥 *Экономический кризис!*\n\n"
-                        f"Из-за экономического кризиса ваша фирма закрылась,\n"
-                        f"и вы потеряли работу ({old_job})!\n"
-                        f"😢 Настроение: -10")
-
-        # 3. Экономический кризис - снижение зарплаты (шанс 1 из 40)
-        elif p.wprof and random.randint(0, 39) == 0:
-            percent = random.randint(1, 50)
-            old_income = p.income
-            p.income = int(p.income * (1 - percent / 100.0))
-            mood_loss = percent // 4
-            p.mood -= mood_loss
-            events.append(f"💥 *Экономический кризис!*\n\n"
-                        f"Из-за экономического кризиса ваша зарплата уменьшена на {percent}%\n"
-                        f"💰 Было: ${old_income}/мес → Стало: ${p.income}/мес\n"
-                        f"😢 Настроение: -{mood_loss}")
+        # 2/3. Кризисы на работе (C++ 2411-2419: вложенные if/else-if)
+        if p.wprof:
+            if random.randint(0, 49) == 0:
+                # Увольнение (C++ 2412-2415): wdays=0; chmood(-10); newjob(0,0,0)
+                old_job = PROF_NAMES[p.wprof]
+                p.wdays = 0  # C++ 2414: обнуляется ДО newjob — расчёта нет
+                self.chmood(-10)
+                self.quit_job()  # = newjob(0,0,0): ftime+=wtime, сбросы
+                events.append(f"💥 *Экономический кризис!*\n\n"
+                              f"Из-за экономического кризиса ваша фирма закрылась,\n"
+                              f"и вы потеряли работу ({old_job})!\n"
+                              f"😢 Настроение: -10")
+            elif random.randint(0, 39) == 0:
+                # Урезание зарплаты (C++ 2416-2418)
+                percent = random.randint(1, 50)  # C++: random(50)+1
+                old_income = p.income
+                p.income = int(p.income * (1 - percent / 100.0))  # C++: income*=1-k/100.0
+                mood_loss = percent >> 2  # C++: k>>2
+                self.chmood(-mood_loss)
+                events.append(f"💥 *Экономический кризис!*\n\n"
+                              f"Из-за экономического кризиса ваша зарплата уменьшена на {percent}%\n"
+                              f"💰 Было: ${old_income}/мес → Стало: ${p.income}/мес\n"
+                              f"😢 Настроение: -{mood_loss}")
 
         return events
 
@@ -1700,10 +2644,12 @@ class GameLogic:
 
         # Проверка работал ли сегодня (упрощенно - если есть рабочее время)
         if self.state.Time > p.wtime:
-            # Случайное событие
+            # Случайное событие. Зарплата не может быть отрицательной:
+            # верхняя граница диапазона и результат подстраховываются
+            hi = max(5, p.income // 20 + 5)
             if random.randint(0, 1) == 0:
                 # Премия
-                bonus = random.randint(5, p.income // 20 + 5)
+                bonus = random.randint(5, hi)
                 p.income += bonus
                 return (f"💼 *Работа*\n\n"
                        f"✅ Из-за вашей квалификации вас наградили повышением -\n"
@@ -1711,10 +2657,10 @@ class GameLogic:
                        f"💰 Новая зарплата: ${p.income}/мес")
             else:
                 # Штраф
-                penalty = random.randint(5, p.income // 20 + 5)
-                p.income -= penalty
+                penalty = random.randint(5, hi)
+                p.income = max(0, p.income - penalty)
                 return (f"💼 *Работа*\n\n"
-                       f"⚠️ Остальные стали скавываться на вашей работе.\n"
+                       f"⚠️ Остальные стали ругаться на вашей работе.\n"
                        f"Вам зарплату уменьшили на ${penalty}!\n"
                        f"💰 Новая зарплата: ${p.income}/мес")
 
@@ -1722,35 +2668,38 @@ class GameLogic:
 
     def buy_software(self, soft_type: int) -> dict:
         """
-        Покупка софта
-        soft_type: 0=Антивирус, 1=Софт для работы, 2=Игрушки
+        Покупка софта (C++ buysoft(), FIDO.CPP:2056-2106)
+        soft_type: 0=Антивирус ($10), 1=Софт для работы, 2=Игрушки
+        C++: Time -= 2 часа (осмотр); n = random(5)+1 предложений;
+        объём = 5 + random(200/i) МБ; цена (Stable) =
+        объём*(5-2i+random(3))/i/2 + random(5)+1, иначе random(10)+10.
         """
         p = self.state.player
 
-        # Проверка времени (минимум 2 часа 5 минут)
+        # Проверка времени (C++ 2064: Time < 2*60+5 — «Сегодня не успеем...»)
         if self.state.Time < 2 * 60 + 5:
-            return {"error": "❌ Недостаточно времени! (нужно минимум 2ч 5м)"}
+            return {"error": "❌ Сегодня не успеем..."}
 
-        # Списываем базовое время
+        # Списываем базовое время (C++ 2065)
         self.state.Time -= 2 * 60
 
         # Генерация предложений
         if soft_type == 0:
-            # Антивирус - фиксированная цена
+            # Антивирус — фиксированная цена $10 (C++ 2072)
             offers = [{"price": 10, "volume": 0, "name": "Антивирус"}]
         else:
-            # Софт для работы или игрушки - случайное количество предложений
+            # C++ 2074: n = random(5)+1
             num_offers = random.randint(1, 5)
             offers = []
-            for i in range(num_offers):
-                volume = random.randint(5, 200 // (soft_type + 1))
+            for _ in range(num_offers):
+                # C++ 2077: vars[k][1] = 5 + random(200/i), i = 1 или 2
+                volume = 5 + random.randint(0, 200 // soft_type - 1)
 
-                # Расчет цены в зависимости от стабильности
+                # C++ 2078: Stable — цена от объёма; иначе random(10)+10
                 if self.state.Stable:
-                    # Стабильная экономика - цена зависит от объема
-                    price = int(volume * (5 - soft_type * 2 + random.randint(0, 2)) / (soft_type + 1) / 2.0 + random.randint(0, 4) + 1)
+                    price = int(volume * (5 - soft_type * 2 + random.randint(0, 2))
+                                / soft_type / 2.0 + random.randint(0, 4) + 1)
                 else:
-                    # Нестабильная экономика - случайная цена
                     price = random.randint(10, 19)
 
                 soft_name = "Софт для работы" if soft_type == 1 else "Игрушки"
@@ -1759,61 +2708,62 @@ class GameLogic:
         return {"offers": offers, "type": soft_type}
 
     def purchase_software(self, soft_type: int, offer_idx: int, price: int, volume: int) -> str:
-        """Покупка конкретного софта"""
+        """Покупка конкретного софта (C++ buysoft 2087-2099):
+        decmoney + soft += объём*1024 + Time -= 3+random(3);
+        антивирус: antiv=D; рабсофт: навык += (объём>>4)*random(3);
+        игрушки: chmood((объём>>5)*(random(3)+4))."""
         p = self.state.player
 
-        # Проверка денег
+        # Проверка денег (C++ 2088)
         if p.money < price:
-            return "❌ Недостаточно денег!"
+            return "❌ У вас не хватает денег"
 
-        # Проверка места на диске
+        # Проверка места на диске (C++ 2090-2091)
         volume_kb = volume * 1024
         from models import OS_INFO
         os_size = OS_INFO[p.os]["size"] if p.os < len(OS_INFO) else 0
         if p.soft + os_size + volume_kb > p.hdspace:
-            return "❌ Недостаточно места на диске!"
+            return "❌ У вас не хватает места на винте"
 
-        # Списываем деньги
+        # Списываем деньги (C++ 2092: decmoney)
         p.money -= price
 
-        # Добавляем софт
+        # Устанавливаем софт (C++ 2092)
+        p.soft += volume_kb
+
+        # Time -= 3+random(3) — для всех видов (C++ 2093)
+        time_spent = 3 + random.randint(0, 2)
+        self.state.Time -= time_spent
+
         if soft_type == 0:
-            # Антивирус - обновляем дату
-            p.antiv = self.state.D
-            return f"✅ *Антивирус куплен!*\n\n💰 Потрачено: ${price}\n🛡 Антивирус обновлен до текущей даты"
+            # Антивирус (C++ 2095: antiv=D) — копия даты, не ссылка!
+            p.antiv = self.state.D.clone()
+            return (f"✅ *Антивирус куплен!*\n\n💰 Потрачено: ${price}\n"
+                    f"⏱ Времени затрачено: {time_spent}мин\n"
+                    f"🛡 Антивирус обновлён до текущей даты")
         elif soft_type == 1:
-            # Софт для работы - увеличиваем навык
+            # Софт для работы (C++ 2096: skill[k] += (объём>>4)*random(3))
             prof = p.wprof if p.wprof else 1
             skill_gain = (volume >> 4) * random.randint(0, 2)
             p.skill[prof] += skill_gain
-            p.soft += volume_kb
 
-            # Тратим время
-            time_spent = random.randint(3, 5)
-            self.state.Time -= time_spent
-
-            result = f"✅ *Софт для работы куплен!*\n\n"
-            result += f"💰 Потрачено: ${price}\n"
-            result += f"💾 Установлено: {volume}MB\n"
-            result += f"⏱ Времени затрачено: {time_spent}мин"
+            result = (f"✅ *Софт для работы куплен!*\n\n"
+                      f"💰 Потрачено: ${price}\n"
+                      f"💾 Установлено: {volume}MB\n"
+                      f"⏱ Времени затрачено: {time_spent}мин")
             if skill_gain > 0:
                 result += f"\n📈 Навык {PROF_NAMES[prof]}: +{skill_gain}"
             return result
         else:
-            # Игрушки - увеличиваем настроение
+            # Игрушки (C++ 2098: chmood((объём>>5)*(random(3)+4)))
             mood_gain = (volume >> 5) * (random.randint(0, 2) + 4)
-            p.mood += mood_gain
-            p.soft += volume_kb
-
-            # Тратим время
-            time_spent = random.randint(3, 5)
-            self.state.Time -= time_spent
+            self.chmood(mood_gain)
 
             return (f"✅ *Игрушки куплены!*\n\n"
-                   f"💰 Потрачено: ${price}\n"
-                   f"💾 Установлено: {volume}MB\n"
-                   f"⏱ Времени затрачено: {time_spent}мин\n"
-                   f"😊 Настроение: +{mood_gain}")
+                    f"💰 Потрачено: ${price}\n"
+                    f"💾 Установлено: {volume}MB\n"
+                    f"⏱ Времени затрачено: {time_spent}мин\n"
+                    f"😊 Настроение: +{mood_gain}")
 
     def check_friends_change(self) -> str:
         """Изменение количества друзей в зависимости от стиля общения"""
@@ -1832,127 +2782,45 @@ class GameLogic:
 
         return ""
 
-    def check_moderator_plus(self, echo) -> dict:
-        """
-        Проверка получения [+] от модератора
-        prob[] = {0, 1, 4, 8} для Style 0-3
-        """
-        p = self.state.player
-
-        # Вероятность получения [+]
-        prob = [0, 1, 4, 8]
-        chance = prob[self.state.Style] * echo.izverg * (1 + random.randint(0, p.points) / 32.0)
-
-        if random.randint(0, 99) < chance:
-            echo.plus += 1
-            p.reput -= 2
-            mood_loss = 2 << echo.plus  # 4, 8, 16, ...
-
-            result = {
-                "got_plus": True,
-                "plus_count": echo.plus,
-                "mood_loss": mood_loss
-            }
-
-            # При 3-х [+] - бан на 92 дня
-            if echo.plus >= 3:
-                echo.stat = 0  # Отключаемся
-                echo.dl = self.state.D + 92  # Дата разбана
-                result["banned"] = True
-                p.reput -= 5
-            else:
-                result["banned"] = False
-
-            p.mood -= mood_loss
-
-            return result
-
-        return {"got_plus": False}
-
     def check_life_events(self) -> list:
-        """Случайные события в жизни (займы, долги, кража, находки)"""
+        """Случайные события в жизни.
+        В C++ newday из ежедневных «жизненных» событий есть ТОЛЬКО просьба
+        друга одолжить денег (FIDO.CPP:2381-2388). Кражи/находки — изобретение
+        Python-адаптации, в оригинале их нет — удалены ради 100% паритета."""
         p = self.state.player
         events = []
 
-        # 1. Займы у друзей (если day < 20 и есть деньги)
-        if self.state.D.day() < 20 and random.randint(0, 9) < random.randint(0, p.friends) and p.money > 100:
-            # Занять деньги у друга
-            if p.friends > 0:
-                loan = random.randint(10, 200)
-                p.money += loan
-                p.debt += loan
-                events.append(f"👥 *Друзья*\n\nВаш друг одолжил вам ${loan}")
-
-        # 2. Возврат долга другу (если есть деньги и долг)
-        if p.debt > 0 and p.money > p.debt * 3:
-            amount_to_return = random.randint(1, p.debt)
-            if random.randint(0, p.reput // 8) > p.friends:
-                # Вернули весь долг
-                amount_to_return = p.debt
-
-            p.money -= amount_to_return
-            old_debt = p.debt
-            p.debt -= amount_to_return
-
-            if p.debt > old_debt - amount_to_return + 30:
-                # Потеряли друга из-за невозврата
-                if p.friends > 0:
+        # 1. Друг просит занять денег У ВАС (C++ newday, FIDO.CPP:2381-2388):
+        # день < 20, random(10) < _rnd(friends), денег > 100;
+        # согласие (yn, авто-решение через автопилот auto_[1]): money -= l,
+        # debt -= l (девят уходит в минус: вам должны), +chrep(random(3)+1);
+        # отказ: lrandom(money/l) > 8 — друг обижается (friends--)
+        if (self.state.D.day() < 20 and p.money > 100
+                and random.randint(0, 9) < self._rnd0(p.friends)):
+            loan = self.lrandom(p.money >> 3) + 5  # C++: lrandom(money>>3)+5
+            auto = self.state.auto_[1]
+            if auto == 1:
+                answer = True   # автопилот «Да»
+            elif auto == 2:
+                answer = False  # автопилот «Нет»
+            else:
+                # Адаптация бота: yn-вопрос заменяется вероятностным решением
+                answer = random.random() < 0.7
+            if answer:
+                p.money -= loan
+                p.debt -= loan
+                self.chrep(random.randint(1, 3))  # C++: chrep(random(3)+1)
+                events.append(f"🤝 *Друзья*\n\nДруг занял у вас ${loan} до конца месяца")
+            else:
+                events.append("😒 *Друзья*\n\nВы отказали другу одолжить денег...\n"
+                              "Друг обиделся...")
+                # C++: if (lrandom(money/l) > 8) friends--
+                ratio = p.money // loan if loan else 0
+                if ratio > 0 and self.lrandom(ratio) > 8:
                     p.friends -= 1
-                    p.reput -= 10
-                    events.append(f"💔 *Долг*\n\nВы вернули только ${amount_to_return} из ${old_debt}\n"
-                                f"и потеряли друга!")
-            else:
-                events.append(f"💰 *Долг*\n\nВы вернули другу ${amount_to_return}")
+                    events.append("💔 Вы потеряли друга из-за отказа!")
 
-        # 3. Кража денег (шанс выше в нестабильной стране)
-        theft_chance = 100 if self.state.Stable else 60
-        if p.money > 50 and random.randint(1, theft_chance) == 1:
-            stolen = random.randint(10, min(int(p.money * 0.3), 500))
-            p.money -= stolen
-            mood_loss = min(20, stolen // 10)
-            p.mood -= mood_loss
-            events.append(f"🚨 *Кража!*\n\nУ вас украли ${stolen}!\n"
-                        f"Настроение: -{mood_loss}%")
-
-        # 4. Случайные находки (позитивные события)
-        if random.randint(1, 80) == 1:
-            find_type = random.randint(1, 3)
-
-            if find_type == 1:
-                # Нашли деньги
-                found_money = random.randint(10, 150)
-                p.money += found_money
-                p.mood += 5
-                events.append(f"💰 *Находка!*\n\nВы нашли ${found_money} на улице!\n"
-                            f"Настроение: +5%")
-
-            elif find_type == 2:
-                # Нашли софт
-                found_soft = random.randint(50, 500)
-                p.soft += found_soft
-                p.mood += 3
-                events.append(f"💾 *Находка!*\n\nВы нашли {found_soft}K софта на старом диске!\n"
-                            f"Настроение: +3%")
-
-            else:
-                # Нашли антивирус (если еще нет свежего)
-                # Проверка наличия антивируса (может быть 0 или объект Date)
-                if p.antiv and isinstance(p.antiv, Date) and p.antiv.Date:
-                    days_since_antiv = self.state.D - p.antiv
-                else:
-                    days_since_antiv = 999  # Нет антивируса
-                if days_since_antiv > 30:
-                    p.antiv = self.state.D
-                    p.mood += 5
-                    events.append(f"💉 *Находка!*\n\nВы получили новый антивирус бесплатно!\n"
-                                f"Настроение: +5%")
-                else:
-                    # Если антивирус свежий, дать деньги вместо этого
-                    found_money = random.randint(20, 100)
-                    p.money += found_money
-                    p.mood += 3
-                    events.append(f"💰 *Находка!*\n\nВы нашли ${found_money}!\n"
-                                f"Настроение: +3%")
+        # (Кражи и находки — НЕ из оригинала C++; ежедневных механик там нет)
 
         return events
 
@@ -2046,25 +2914,105 @@ class GameLogic:
 
         return None
 
-    def check_status_upgrade(self) -> Optional[str]:
-        """Проверка и выполнение повышения статуса"""
+    def check_status_upgrade(self, answers=None) -> Optional[str]:
+        """Повышение статуса (C++ меню 'U' case 4, FIDO.CPP:2828-2901):
+        User->Point: «свежие» чтения *POINT (newinfo(2)), reput>32, тест из 3
+        вопросов; Point->Node: reput>128, чек-лист 21 пункта;
+        Node->NC: только в мае, reput>1000 — финальная победа.
+        Адаптация бота: экзамен в два шага — первый вызов (answers=None)
+        возвращает вопросы, второй (answers=...) проверяет ответы."""
         p = self.state.player
-        total_reput = p.reput_()
+        st = self.state
 
-        # User -> Point (32+ репутации)
-        if p.status == 0 and total_reput >= 32:
+        if st.game_over:
+            return self._game_over_message()
+
+        if p.status == 0:
+            # ---- User -> Point ----
+            if not self.newinfo(2):
+                return (f"❌ Свежих чтений {st.echoes[2].name} нет!\n"
+                        "Сначала прочитайте эту эхо (локально или через BBS)")
+            if p.reput <= 32:
+                return "❌ У вас мало репутации для этого статуса"
+            if answers is None:
+                qidx = random.sample(range(len(POINT_EXAM_QUESTIONS)), 3)
+                st.pending_exam = {"type": "point", "qidx": qidx}
+                parts = []
+                for n, qi in enumerate(qidx, 1):
+                    q, ans_list, _ = POINT_EXAM_QUESTIONS[qi]
+                    options = "\n".join(f"   {k + 1}) {a}" for k, a in enumerate(ans_list))
+                    parts.append(f"{n}) {q}\n{options}")
+                return ("📝 Экзамен на статус Point — три вопроса:\n\n"
+                        + "\n\n".join(parts)
+                        + "\n\nОтветьте номерами (например, '2 1 3')")
+            exam = st.pending_exam
+            if not exam or exam.get("type") != "point":
+                return "❌ Экзамен не начинается"
+            st.pending_exam = None
+            try:
+                given = [int(a) for a in answers]
+            except (TypeError, ValueError):
+                return "❌ Неверный формат ответов"
+            if len(given) != 3 or not all(1 <= g <= 3 for g in given):
+                return "❌ Нужно ровно три ответа (номера 1-3)"
+            qidx = exam["qidx"]
+            if not all(given[n] == POINT_EXAM_QUESTIONS[qidx[n]][2] + 1
+                       for n in range(3)):
+                return "❌ Вы не сдали экзамен! Попробуйте ещё раз."
             p.status = 1
-            return "⬆️ *Поздравляем!* Вы повышены до статуса *Point*!"
+            self.chmood(2)  # C++: chmood(++status*2)
+            # C++ 2842-2843: все эхо кроме нетмэйла/локалки — отключаются
+            for e in st.echoes[2:]:
+                e.stat = 0
+            if len(st.echoes) >= 2:
+                st.echoes[0].stat = 1
+                st.echoes[1].stat = 1
+            return ("🎉 Поздравляем! Вы стали POINT!\n"
+                    "Открыта подписка на эхо и управление поинтами.\n"
+                    "NETMAIL и LOCAL.PVT остаются подключены.")
 
-        # Point -> Node (128+ репутации)
-        if p.status == 1 and total_reput >= 128:
+        elif p.status == 1:
+            # ---- Point -> Node ----
+            if p.reput <= 128:
+                return "❌ У вас мало репутации для этого статуса"
+            if answers is None:
+                st.pending_exam = {"type": "node"}
+                items = "\n".join(f"{n + 1}) {s}"
+                                  for n, (s, _) in enumerate(NODE_CHECKLIST, 1))
+                return ("📋 Экзамен на статус Node — чек-лист данных станции.\n"
+                        "Отметьте ВСЕ пункты, которые нод ОБЯЗАН указать:\n"
+                        + items
+                        + "\n\nПришлите номера обязательных пунктов "
+                          "(например, '1 5 7 11 12 14 16 19 20')")
+            exam = st.pending_exam
+            if not exam or exam.get("type") != "node":
+                return "❌ Экзамен не начинается"
+            st.pending_exam = None
+            try:
+                given = {int(a) for a in answers}
+            except (TypeError, ValueError):
+                return "❌ Неверный формат ответов"
+            correct = {n + 1 for n, (_, c) in enumerate(NODE_CHECKLIST) if c}
+            if given != correct:
+                return ("❌ Неверный чек-лист — вы не разбираетесь в основах "
+                        "нодовской работы.")
             p.status = 2
-            return "⬆️ *Поздравляем!* Вы повышены до статуса *Node*!"
+            self.chmood(4)  # C++: chmood(++status*2)
+            st.echoes[1].traf = 0
+            st.echoes[1].stat = 1
+            return ("🎉 Поздравляем! Вы стали NODE!\n"
+                    "Открыто управление поинтами; трафик локалки сброшен.")
 
-        # Node -> NC (1000+ репутации)
-        if p.status == 2 and total_reput >= 1000:
+        elif p.status == 2:
+            # ---- Node -> NC: только в мае, финальная победа ----
+            if st.D.month() != 5:
+                return "❌ Wahl NC: Выборы NC будут в мае"  # C++ 2895
+            if p.reput <= 1000:
+                return "❌ Недостаточно репутации для статуса NC"
             p.status = 3
-            return "⬆️ *Поздравляем!* Вы повышены до статуса *Network Coordinator*!"
+            self.chmood(6)
+            st.game_over = "victory"
+            return self._game_over_message()
 
         return None
 
@@ -2100,79 +3048,38 @@ class GameLogic:
         return "\n".join(failures) if failures else None
 
     def check_points_event(self) -> dict:
-        """Проверка событий с поинтами (случайное подключение новых)"""
-        p = self.state.player
-
-        # Система поинтов доступна только для Point и выше
-        if p.status < 1:
-            return {"available": False}
-
-        result = {
-            "available": True,
-            "connected": 0,
-            "reputation_gain": 0,
-            "traffic_increase": 0
-        }
-
-        # Если есть лимит поинтов и текущее количество меньше лимита
-        if self.state.maxpnt > 0 and p.points < self.state.maxpnt:
-            # Шанс 1/3 что подключатся новые поинты
-            if random.randint(0, 2) == 0:
-                old_points = p.points
-                # Подключается 0-3 новых поинта
-                new_points = random.randint(0, 3)
-                p.points += new_points
-
-                # Не превышаем лимит
-                if p.points >= self.state.maxpnt:
-                    p.points = self.state.maxpnt
-                    self.state.maxpnt = 0  # Лимит достигнут, обнуляем
-
-                connected = p.points - old_points
-
-                if connected > 0:
-                    # Репутация: 4-5 за каждый новый поинт
-                    rep_gain = connected * (4 + random.randint(0, 1))
-                    p.reput += rep_gain
-
-                    # Увеличение траффика в LOCAL.PVT (echoes[1])
-                    if old_points > 0:
-                        # Траффик увеличивается пропорционально
-                        multiplier = p.points / old_points
-                        self.state.echoes[1].traf = int(self.state.echoes[1].traf * multiplier)
-                        traffic_inc = int((multiplier - 1) * 100)
-                    else:
-                        # Первые поинты добавляют случайный траффик
-                        traffic_add = random.randint(0, 4) * p.points
-                        self.state.echoes[1].traf += traffic_add
-                        traffic_inc = traffic_add
-
-                    result["connected"] = connected
-                    result["reputation_gain"] = rep_gain
-                    result["traffic_increase"] = traffic_inc
-
-        return result
+        """УСТАРЕЛО: ежедневных «событий с поинтами» в C++ нет.
+        Пассивный набор поинтов реализован в PointEcho.event (точное эхо
+        *POINT, C++ point::event); управление — set_max_points/disconnect_points
+        (меню 'P', C++ FIDO.CPP:2734-2754)."""
+        return {"available": False, "connected": 0,
+                "reputation_gain": 0, "traffic_increase": 0}
 
     def get_points_info(self) -> dict:
-        """Получить информацию о системе поинтов"""
+        """Информация о поинтах (меню 'P'). C++: доступ с статуса Node (status>1)."""
         p = self.state.player
 
-        if p.status < 1:
-            return {"error": "❌ Система поинтов доступна только для статуса Point и выше!"}
+        if p.status < 2:
+            return {"error": "❌ Управление поинтами доступно только со статуса Node!"}
 
         return {
             "current_points": p.points,
             "max_points": self.state.maxpnt if self.state.maxpnt > 0 else "не установлен",
-            "can_set_max": True,
+            "can_set_max": self.state.echoes[2].stat != 0,
             "can_disconnect": p.points > 0
         }
 
     def set_max_points(self, max_points: int) -> str:
-        """Установить максимальное количество поинтов для подключения"""
+        """Лимит набираемых поинтов (C++ меню 'P' case 1, FIDO.CPP:2737-2744):
+        нужна подключённая *POINT; nmbrscrl(&maxpnt, ..., 64, points) —
+        значение в диапазоне [points, 64]."""
         p = self.state.player
 
-        if p.status < 1:
-            return "❌ Система поинтов доступна только для статуса Point и выше!"
+        if p.status < 2:
+            return "❌ Управление поинтами доступно только со статуса Node!"
+
+        if not self.state.echoes[2].stat:
+            return f"❌ Подпишитесь на эху {self.state.echoes[2].name}"
 
         if max_points < 0 or max_points > 64:
             return "❌ Лимит должен быть от 0 до 64 поинтов"
@@ -2185,14 +3092,16 @@ class GameLogic:
         return (f"✅ Установлен лимит подключения: {max_points} поинтов\n\n"
                 f"📊 Текущее количество: {p.points}\n"
                 f"📈 Ожидается подключение: {max_points - p.points} поинтов\n\n"
-                f"💡 Новые поинты будут подключаться случайным образом (шанс ~33% в день)")
+                f"💡 Новые поинты будут подключаться, читая *POINT (1/3 за чтение)")
 
     def disconnect_points(self, count: int) -> str:
-        """Отключить указанное количество поинтов"""
+        """Отключить поинты (C++ меню 'P' case 2, FIDO.CPP:2745-2752):
+        k=старое; chrep((новое-старое)*(4+random(3))); local.traf*=новое/старое;
+        maxpnt=0."""
         p = self.state.player
 
-        if p.status < 1:
-            return "❌ Система поинтов доступна только для статуса Point и выше!"
+        if p.status < 2:
+            return "❌ Управление поинтами доступно только со статуса Node!"
 
         if count <= 0:
             return "❌ Количество должно быть больше 0"
@@ -2200,25 +3109,15 @@ class GameLogic:
         if count > p.points:
             return f"❌ У вас всего {p.points} поинтов, нельзя отключить {count}"
 
-        old_points = p.points
-        p.points -= count
+        k = p.points  # C++ k = you.points (старое значение)
+        new_points = p.points - count
+        self.chrep((new_points - k) * (4 + random.randint(0, 2)))
+        p.points = new_points
 
-        # Потеря репутации: 4-5 за каждый отключенный поинт
-        rep_loss = count * (4 + random.randint(0, 1))
-        p.reput = max(0, p.reput - rep_loss)
-
-        # Уменьшение траффика в LOCAL.PVT
-        if p.points > 0:
-            multiplier = p.points / old_points
-            self.state.echoes[1].traf = int(self.state.echoes[1].traf * multiplier)
-        else:
-            # Все поинты отключены
-            self.state.echoes[1].traf = max(1, self.state.echoes[1].traf // 2)
-
-        # Сбрасываем лимит
+        if k:
+            self.state.echoes[1].traf = int(self.state.echoes[1].traf * new_points / k)
         self.state.maxpnt = 0
 
         return (f"📉 Отключено поинтов: {count}\n"
                 f"📊 Осталось: {p.points}\n"
-                f"😢 Потеря репутации: -{rep_loss}\n"
                 f"📧 Траффик в LOCAL.PVT уменьшен")
