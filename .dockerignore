@@ -1,0 +1,34 @@
+# Секреты — только через env_file в compose, не в образе
+.env
+.env.example
+
+# Git и IDE
+.git
+.gitignore
+.idea
+.local
+
+# Python-мусор
+__pycache__/
+**/__pycache__/
+*.py[cod]
+.venv
+venv
+.pytest_cache
+
+# Данные/артефакты рантайма (монтируются томами)
+saves/
+logs/
+*.pkl
+*.log
+headless_out*.txt
+
+# Архивы и исходники C++ (не нужны рантайму)
+*.7z
+*.zip
+c_src/
+
+# Разработка/тесты (запускаются на хосте)
+tests/
+headless_sim.py
+HEADLESS_AUDIT.md

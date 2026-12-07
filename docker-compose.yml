@@ -1,0 +1,19 @@
+services:
+  fido-bot:
+    build: .
+    container_name: fido-bot
+    restart: unless-stopped
+    # Токен из .env (в образ не попадает — см. .dockerignore)
+    env_file:
+      - .env
+    volumes:
+      # Сейвы игр и логи — на хост, чтобы переживали пересборку
+      - ./saves:/app/saves
+      - ./logs:/app/logs
+    logging:
+      # Ограничить рост docker-логов (телебот при недоступном API
+      # печатает трейсбек каждый цикл опроса)
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
