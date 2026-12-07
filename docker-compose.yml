@@ -6,6 +6,11 @@ services:
     # Токен из .env (в образ не попадает — см. .dockerignore)
     env_file:
       - .env
+    environment:
+      # Локальное время (как в bot-translator-memorizer).
+      # Опционально PROXY=http://... или socks5://... для обхода блокировки —
+      # без него tg_net сам ищет живой IP Bot API (см. tg_net.py).
+      TZ: Europe/Moscow
     volumes:
       # Сейвы игр и логи — на хост, чтобы переживали пересборку
       - ./saves:/app/saves

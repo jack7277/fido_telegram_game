@@ -71,6 +71,15 @@ def main():
     logger.info("Starting bot... Press Ctrl+C to stop")
     logger.info("=" * 60)
 
+    # Сеть: обход блокировки Telegram — поиск живого IP Bot API
+    # (механизм из C:\prj\bot-translator-memorizer\main.py, см. tg_net.py;
+    # при заданной переменной окружения PROXY используется прокси)
+    try:
+        import tg_net
+        tg_net.install()
+    except Exception as e:
+        logger.warning(f"tg_net: сетевой обход не применён: {e}")
+
     # Import and run the bot
     try:
         from telegram_bot import main as bot_main
