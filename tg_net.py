@@ -29,13 +29,17 @@ api.telegram.org, при этом IP-блокировки неравномерн
   - apihelper._get_req_session: каждая создаваемая сессия получает
     _PinnedHTTPAdapter (пул с пиннованными соединениями);
   - apihelper._make_request: при ConnectionError/Timeout — принудительный
-    перевыбор живого IP и один повтор.
+    перевыбор живого IP и один повтор; транзитные ответы API (429, 5xx)
+    ретраятся здесь же — с паузой retry_after / экспоненциальным бэкгофом
+    (иначе телебот повторяет запрос каждые 0.25 c, не зная про retry_after,
+    и провоцирует новые 429).
 """
 import os
+import re
 import socket
 import ssl
 import threading
-from time import monotonic
+from time import monotonic, sleep
 
 import requests
 import requests.exceptions
@@ -155,6 +159,18 @@ def _probe_ip(ip, timeout=5):
 PICK_COOLDOWN = 300
 _LAST_PICK = [0.0]
 
+# Транзитные ошибки API (429/5xx) ретраим внутри обёртки запроса: цикл
+# опроса телебота не знает про retry_after и повторяет каждые 0.25 c
+# (удваивая до 60 c), провоцируя новые 429 и забивая логи трейсбеками.
+API_RETRY_MAX = 3
+
+
+def _retry_after_sec(text, default=5):
+    """Извлечь retry_after из ответа Telegram ('Too Many Requests:
+    retry after N'); не больше 60 c, чтобы не подвешивать поток надолго."""
+    m = re.search(r"retry after (\d+)", text or "")
+    return min(int(m.group(1)), 60) if m else default
+
 # Реестр telebot-сессий с примонтированным адаптером (для закрытия пулов
 # при смене IP — как _session.close() в memorizer)
 _session_registry = []
@@ -227,17 +243,53 @@ def install():
 
     orig_make = apihelper._make_request
 
+    def _transient_wait(exc, attempt):
+        """Пауза до повтора для транзитной ошибки API или None, если повтор
+        бессмысленен (4xx-ошибка запроса) или попытки исчерпаны."""
+        if attempt >= API_RETRY_MAX:
+            return None
+        if isinstance(exc, apihelper.ApiTelegramException):
+            if exc.error_code == 429:
+                return _retry_after_sec(exc.description)
+            if exc.error_code >= 500:
+                return min(2 ** attempt, 15)  # 1 c, 2 c, 4 c, ...
+            return None
+        if isinstance(exc, apihelper.ApiHTTPException):
+            # не-JSON ответ (например HTML-заглушка 502 от посредника)
+            status = getattr(exc.result, "status_code", None)
+            if status == 429:
+                return _retry_after_sec(getattr(exc.result, "text", ""))
+            if status is not None and status >= 500:
+                return min(2 ** attempt, 15)
+            return None
+        return None
+
     def make_with_repin(token, method_name, method="get", params=None, files=None):
-        try:
-            return orig_make(token, method_name, method=method,
-                             params=params, files=files)
-        except (requests.exceptions.ConnectionError,
-                requests.exceptions.Timeout):
-            # IP умер (или прилетел штрафной блок): перевыбор и один повтор
-            if pick_api_ip(force=True):
+        attempt = 0
+        while True:
+            try:
+                # orig_make мутирует params (вырезает timeout/long_polling_timeout) —
+                # передаём копию, чтобы повтор ушёл с исходными параметрами
                 return orig_make(token, method_name, method=method,
-                                 params=params, files=files)
-            raise
+                                 params=dict(params) if params else params,
+                                 files=files)
+            except (requests.exceptions.ConnectionError,
+                    requests.exceptions.Timeout):
+                # IP умер (или прилетел штрафной блок): перевыбор и один повтор
+                if attempt == 0 and pick_api_ip(force=True):
+                    attempt += 1
+                    continue
+                raise
+            except (apihelper.ApiTelegramException,
+                    apihelper.ApiHTTPException) as e:
+                wait = _transient_wait(e, attempt)
+                if wait is None:
+                    raise
+                attempt += 1
+                logger.warning(
+                    f"Telegram API: {method_name} — {e} — "
+                    f"повтор через {wait} c (попытка {attempt}/{API_RETRY_MAX})")
+                sleep(wait)
 
     apihelper._make_request = make_with_repin
 

@@ -3,6 +3,7 @@ Telegram Bot Interface for FIDO game
 """
 import os
 import pickle
+import time
 from typing import Dict, Optional
 
 from dotenv import load_dotenv
@@ -1826,16 +1827,24 @@ class FidoBot:
             return None
 
     def run(self):
-        """Start the bot"""
-        try:
-            logger.info("🤖 FIDO Bot started, entering polling mode...")
-            self.bot.infinity_polling()
-        except KeyboardInterrupt:
-            logger.warning("Bot polling interrupted by user")
-            raise
-        except Exception as e:
-            logger.exception(f"Error in bot polling: {e}")
-            raise
+        """Start the bot (с перезапуском поллинга при сбое)"""
+        backoff = 5
+        while True:
+            try:
+                logger.info("🤖 FIDO Bot started, entering polling mode...")
+                self.bot.infinity_polling()
+                return  # поллинг остановлен штатно
+            except KeyboardInterrupt:
+                logger.warning("Bot polling interrupted by user")
+                raise
+            except Exception as e:
+                # телебот сам перезапускает поллинг при ошибках API, так что
+                # сюда попадаем лишь при критическом сбое — перезапускаем
+                # с растущей задержкой, чтобы не добивать API запросами
+                logger.exception(f"Error in bot polling: {e}")
+                logger.warning(f"Перезапуск поллинга через {backoff} c...")
+                time.sleep(backoff)
+                backoff = min(backoff * 2, 300)
 
 
 def main():
