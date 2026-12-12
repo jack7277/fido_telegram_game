@@ -58,7 +58,7 @@ python run_bot.py
 - **tg_net.py** (~311 строк) - сетевой слой: IP-пиннинг Telegram API, ретраи 429/5xx с экспоненциальным бэкгофом; страховочный цикл перезапуска поллинга
 - **headless_sim.py** (~1900 строк) - агент-симулятор для аудита паритета с C++ (без Telegram/GUI/диска)
 - **tests/** - pytest: unit (models, game_logic, tg_net) + integration (сценарии игры); 90 тестов, покрытие ~29%
-- **Dockerfile / docker-compose.yml** - запуск бота в контейнере
+- **Dockerfile / docker-compose.yml** - запуск бота в контейнере; **docker-compose.dev.yml** - оверрайд с монтированием кода с хоста (правка + `restart` без пересборки)
 
 ### Поток данных
 

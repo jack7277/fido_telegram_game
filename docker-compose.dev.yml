@@ -1,0 +1,16 @@
+# Dev-оверрайд: код монтируется с хоста — правка файла + restart без пересборки.
+#
+# Запуск:
+#   docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d
+# Дальше при правках кода:
+#   docker compose -f docker-compose.yml -f docker-compose.dev.yml restart fido-bot
+#
+# ВНИМАНИЕ: это режим отладки. Для боевого запуска используйте только
+# docker-compose.yml (код из образа, пересборка --build).
+#
+# Менялись зависимости (requirements.txt) — всё равно нужен --build.
+
+services:
+  fido-bot:
+    volumes:
+      - ./:/app
