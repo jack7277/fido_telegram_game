@@ -455,6 +455,12 @@ class FidoBot:
                     callback_data=f"echo_{idx}"
                 ))
 
+            # C++ меню 'E' case 3 (FIDO.CPP:2779): создание доступно со статуса
+            # Point (весь вызов меню 'E' в C++ под гейтом `if (you.status)`)
+            if state.player.status >= 1:
+                markup.add(InlineKeyboardButton("➕ Создать эхо",
+                                                callback_data="echocreate"))
+
             self.bot.send_message(
                 message.chat.id,
                 "📬 *Эхоконференции*\n\nВыберите эхо для чтения:",
@@ -477,14 +483,22 @@ class FidoBot:
             markup = InlineKeyboardMarkup()
             if echo.stat > 0:
                 markup.add(InlineKeyboardButton("📖 Читать", callback_data=f"read_{echo_idx}"))
+                # Адаптация: в C++ «написать в эхо» игроку нет (fidomess —
+                # внутренний хелпер) — send_echo_message есть бонус адаптации
+                markup.add(InlineKeyboardButton("📤 Написать",
+                                                callback_data=f"echosend_{echo_idx}"))
             else:
                 markup.add(InlineKeyboardButton("🔗 Подключить", callback_data=f"link_{echo_idx}"))
+            if echo.stat == 2:
+                markup.add(InlineKeyboardButton("⚖️ Модерировать",
+                                                callback_data=f"echomod_{echo_idx}"))
             markup.add(InlineKeyboardButton("« Назад", callback_data="back_mail"))
 
             # Используем обратные кавычки для имени эхо (code style)
+            mod_line = "\n⚖️ Вы — модератор" if echo.stat == 2 else ""
             self.bot.edit_message_text(
                 f"📧 `{echo.name}`\n\n"
-                f"Статус: {'✅ Подключено' if echo.stat > 0 else '⭕ Не подключено'}\n"
+                f"Статус: {'✅ Подключено' if echo.stat > 0 else '⭕ Не подключено'}{mod_line}\n"
                 f"Сообщений: {echo.msg}\n"
                 f"Непрочитанных: {echo.newm}",
                 call.message.chat.id,
@@ -520,6 +534,111 @@ class FidoBot:
             result = logic.link_echo(echo_idx)
 
             self.bot.answer_callback_query(call.id, result)
+
+        # === Эхо: создание / модерация / отправка (C++ меню 'E', FIDO.CPP:2774-2822) ===
+
+        @self.bot.callback_query_handler(func=lambda call: call.data == 'echocreate')
+        def echo_create_start(call):
+            user_id = call.from_user.id
+            state, logic = self._get_game(user_id)
+            if not state:
+                self.bot.answer_callback_query(call.id, "❌ Нет активной игры")
+                return
+            if state.player.status < 1:
+                self.bot.answer_callback_query(call.id,
+                    "❌ Создание эхо доступно только со статуса Point")
+                return
+            if state.player.moder > 3:
+                self.bot.answer_callback_query(call.id,
+                    "❌ Вы уже модерируете слишком много эхо!")
+                return
+            state.pending_echo_name = True
+            self._save_game(user_id, state)
+            self.bot.answer_callback_query(call.id)
+            markup = InlineKeyboardMarkup()
+            markup.add(InlineKeyboardButton("❌ Отмена", callback_data="echocancel"))
+            self.bot.send_message(
+                call.message.chat.id,
+                "✉️ *Создание эхоконференции*\n\n"
+                "Введите название конференции (до 29 символов):",
+                reply_markup=markup,
+                parse_mode='Markdown'
+            )
+
+        @self.bot.callback_query_handler(func=lambda call: call.data == 'echocancel')
+        def echo_create_cancel(call):
+            user_id = call.from_user.id
+            state, logic = self._get_game(user_id)
+            if state:
+                state.pending_echo_name = False
+                self._save_game(user_id, state)
+            self.bot.answer_callback_query(call.id, "Создание отменено")
+            try:
+                self.bot.delete_message(call.message.chat.id, call.message.message_id)
+            except Exception:
+                pass
+
+        def _is_echo_name(m):
+            """Название эхо: только когда создание реально начато."""
+            if not m.text or not m.from_user or m.text.startswith('/'):
+                return False
+            try:
+                state, _ = self._get_game(m.from_user.id)
+            except Exception:
+                return False
+            return bool(state and state.pending_echo_name)
+
+        @self.bot.message_handler(func=_is_echo_name)
+        def echo_name_input(message):
+            user_id = message.from_user.id
+            state, logic = self._get_game(user_id)
+            name = message.text.strip()
+            if not name:
+                state.pending_echo_name = False
+                self._save_game(user_id, state)
+                self.bot.send_message(message.chat.id, "❌ Некорректное имя эхо")
+                return
+            if len(name) > 29:  # C++: input(echoes[E]->name, 29)
+                self.bot.send_message(
+                    message.chat.id,
+                    "❌ Название слишком длинное (до 29 символов). "
+                    "Попробуйте ещё раз или нажмите «❌ Отмена».")
+                return  # pending остаётся — возможна повторная попытка
+            result = logic.create_echo(name)
+            state.pending_echo_name = False
+            self._save_game(user_id, state)
+            self.bot.send_message(message.chat.id, result)
+
+        @self.bot.callback_query_handler(func=lambda call: call.data.startswith('echomod_'))
+        def echo_moderate(call):
+            user_id = call.from_user.id
+            state, logic = self._get_game(user_id)
+            if not state:
+                self.bot.answer_callback_query(call.id, "❌ Нет активной игры")
+                return
+
+            echo_idx = int(call.data.split('_')[1])
+            result = logic.moderate_echo(echo_idx, "info")
+
+            self.bot.answer_callback_query(call.id)
+            self.bot.send_message(call.message.chat.id, result)
+
+        @self.bot.callback_query_handler(func=lambda call: call.data.startswith('echosend_'))
+        def echo_send(call):
+            user_id = call.from_user.id
+            state, logic = self._get_game(user_id)
+            if not state:
+                self.bot.answer_callback_query(call.id, "❌ Нет активной игры")
+                return
+
+            echo_idx = int(call.data.split('_')[1])
+            result = logic.send_echo_message(echo_idx, "general")
+
+            self.bot.answer_callback_query(call.id)
+            self.bot.send_message(call.message.chat.id, result)
+            # Автосохранение только при успехе (❌-ответы ничего не меняют)
+            if not result.startswith("❌"):
+                self._save_game(user_id, state)
 
         @self.bot.message_handler(commands=['work'])
         def work_command(message):
@@ -1816,9 +1935,21 @@ class FidoBot:
                 state.pending_military_office = False
                 logger.info(f"Migrated save for user {user_id}: added pending_military_office attribute")
 
+            if not hasattr(state, 'pending_exam'):
+                state.pending_exam = None
+                logger.info(f"Migrated save for user {user_id}: added pending_exam attribute")
+
+            if not hasattr(state, 'pending_proposal'):
+                state.pending_proposal = None
+                logger.info(f"Migrated save for user {user_id}: added pending_proposal attribute")
+
             if not hasattr(state, 'job_offers'):
                 state.job_offers = {}
                 logger.info(f"Migrated save for user {user_id}: added job_offers attribute")
+
+            if not hasattr(state, 'pending_echo_name'):
+                state.pending_echo_name = False
+                logger.info(f"Migrated save for user {user_id}: added pending_echo_name attribute")
 
             logger.debug(f"Game loaded for user {user_id} from {save_path}")
             return state

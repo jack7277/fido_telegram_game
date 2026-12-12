@@ -413,3 +413,109 @@ class TestEquipmentFailure:
 
         # Результат может быть None (ничего не сломалось) или строка
         assert result is None or isinstance(result, str)
+
+
+class TestEchoUI:
+    """Тесты логики кнопок эхо-меню (C++ меню 'E', FIDO.CPP:2774-2822)"""
+
+    def test_pending_echo_name_default(self, sample_game_state):
+        """Флаг ожидания ввода названия по умолчанию выключен"""
+        assert sample_game_state.pending_echo_name is False
+
+    def test_create_echo_user_denied(self, sample_game_logic):
+        """User (статус 0) не может создавать эхо — гейт C++ `if (you.status)`"""
+        state = sample_game_logic.state
+        state.player.status = 0
+        result = sample_game_logic.create_echo("TEST.ECHO")
+        assert "❌" in result
+
+    def test_create_echo_point_ok(self, sample_game_logic):
+        """Point+ создаёт эхо: stat=2, имя в верхнем регистре, +репутация"""
+        logic = sample_game_logic
+        state = logic.state
+        state.player.status = 1
+        n_before = len(state.echoes)
+        reput_before = state.player.reput
+
+        result = logic.create_echo("test.echo")
+
+        assert "✅" in result
+        assert len(state.echoes) == n_before + 1
+        new_echo = state.echoes[-1]
+        assert new_echo.name == "TEST.ECHO"  # C++ 2795-2796: upcase
+        assert new_echo.stat == 2            # C++ 2797: своё эхо модерируемое
+        assert state.player.moder == 1
+        assert state.player.reput == reput_before + 4  # C++ 2797: chrep(4)
+
+    def test_create_echo_limit_4(self, sample_game_logic):
+        """Больше 4 модерируемых эхо — отказ (C++ 2779-2782: moder>3)"""
+        state = sample_game_logic.state
+        state.player.status = 1
+        state.player.moder = 4
+        result = sample_game_logic.create_echo("TOO.MUCH")
+        assert "❌" in result
+
+    def test_send_echo_not_connected(self, sample_game_logic):
+        """Отправка в неподключённое эхо — отказ"""
+        state = sample_game_logic.state
+        state.Time = 1200
+        idx = next(i for i, e in enumerate(state.echoes) if e.stat == 0)
+        result = sample_game_logic.send_echo_message(idx, "general")
+        assert "❌" in result
+
+    def test_send_echo_no_time(self, sample_game_logic):
+        """Меньше 10 минут — отказ"""
+        state = sample_game_logic.state
+        state.Time = 5
+        state.echoes[0].stat = 1
+        result = sample_game_logic.send_echo_message(0, "general")
+        assert "❌" in result
+
+    def test_send_echo_ok(self, sample_game_logic):
+        """Успешная отправка: время тратится, настроение растёт"""
+        state = sample_game_logic.state
+        state.Time = 1200
+        state.echoes[0].stat = 1
+        mood_before = state.player.mood
+
+        result = sample_game_logic.send_echo_message(0, "general")
+
+        assert "✅" in result
+        assert state.Time < 1200
+        assert state.player.mood > mood_before
+
+    def test_send_echo_technical(self, sample_game_logic):
+        """Техническое сообщение — навык не падает (рост 0..2 случайен)"""
+        state = sample_game_logic.state
+        state.Time = 1200
+        state.echoes[0].stat = 1
+        skill_before = sum(state.player.skill)
+
+        result = sample_game_logic.send_echo_message(0, "technical")
+
+        assert "✅" in result
+        assert sum(state.player.skill) >= skill_before
+
+    def test_moderate_echo_node_ok(self, sample_game_logic):
+        """Node+ видит инфо-панель своей эхо (stat=2)"""
+        state = sample_game_logic.state
+        state.player.status = 2
+        state.echoes[0].stat = 2
+        result = sample_game_logic.moderate_echo(0, "info")
+        assert "Модерирование" in result
+
+    def test_moderate_echo_status_denied(self, sample_game_logic):
+        """Ниже Node — отказ"""
+        state = sample_game_logic.state
+        state.player.status = 1
+        state.echoes[0].stat = 2
+        result = sample_game_logic.moderate_echo(0, "info")
+        assert "❌" in result
+
+    def test_moderate_echo_not_moderator(self, sample_game_logic):
+        """Чужая эхо (stat != 2) — отказ"""
+        state = sample_game_logic.state
+        state.player.status = 2
+        state.echoes[0].stat = 1
+        result = sample_game_logic.moderate_echo(0, "info")
+        assert "❌" in result
