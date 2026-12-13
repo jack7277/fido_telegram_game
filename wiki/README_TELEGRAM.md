@@ -305,7 +305,7 @@ Games are automatically saved:
 - **Version:** 3.1.1 (2026-12-13)
 - **Code:** ~5,200 lines (основные модули) / ~7,400 lines (весь Python)
 - **Tests:** 101 (100% passing), покрытие ~30%
-- **Documentation:** 14 comprehensive .md files
+- **Documentation:** 10 .md files (9 в `wiki/` + CLAUDE.md в корне)
 - **Cities:** 22 (точно по C++ cities[])
 - **Status:** 100% паритет игровой логики с C++ ✅
 
@@ -319,7 +319,7 @@ Please respect the original author's work.
 📚 **[DOCS_INDEX.md](DOCS_INDEX.md)** - Complete documentation index
 
 **Key Documents:**
-- **[PROJECT_COMPLETE.md](PROJECT_COMPLETE.md)** - Final project status (100% complete!)
+- **[ARCHIVE.md](ARCHIVE.md)** - Historical reports (v3.0 completion, points, special offers, fixed bugs)
 - **[CHANGELOG.md](CHANGELOG.md)** - Version history
 - **[НЕРЕАЛИЗОВАННЫЙ_ФУНКЦИОНАЛ.md](НЕРЕАЛИЗОВАННЫЙ_ФУНКЦИОНАЛ.md)** - Feature tracking (Russian)
 - **[TECHNICAL_NOTES.md](TECHNICAL_NOTES.md)** - Technical solutions and fixes

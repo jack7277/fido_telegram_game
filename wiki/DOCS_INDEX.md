@@ -1,8 +1,8 @@
 # 📚 Индекс документации FIDO Telegram Bot
 
 **Обновлено:** 2026-12-13
-**Расположение:** документы лежат в каталоге `wiki/`; `CLAUDE.md` остался в
-корне репозитория — его автоматически подхватывает AI-harness.
+**Расположение:** документы — в каталоге `wiki/` (9 файлов); `CLAUDE.md`
+остался в корне репозитория — его автоматически подхватывает AI-harness.
 **Статус проекта:** игровая логика — 100% паритет с C++ FIDO v1.8
 (HEADLESS_AUDIT.md); UI — Telegram-бот с кнопками; 101 тест, покрытие ~30%.
 
@@ -12,37 +12,31 @@
 
 ### Для пользователей
 1. **[README_TELEGRAM.md](README_TELEGRAM.md)** — описание проекта, установка, как играть
-2. **[ENV_SETUP.md](ENV_SETUP.md)** — настройка токена (`.env` / `.env.example`)
+2. **[ENV_SETUP.md](ENV_SETUP.md)** — настройка токена (`.env` / `.env.example`), прокси `PROXY`
 
 ### Для разработчиков
 3. **[CLAUDE.md](../CLAUDE.md)** — инструкции для AI-агента: архитектура, системы, частые задачи
 4. **[TESTING.md](TESTING.md)** — руководство по тестированию (pytest, покрытие, headless-аудит)
-5. **[TECHNICAL_NOTES.md](TECHNICAL_NOTES.md)** — технические решения (изоляция, автосохранение, сетевой слой, дат)
+5. **[TECHNICAL_NOTES.md](TECHNICAL_NOTES.md)** — технические решения (изоляция, автосохранение, сетевой слой, даты)
 
 ---
 
 ## 📊 Статус проекта (актуальные документы)
 
-6. **[НЕРЕАЛИЗОВАННЫЙ_ФУНКЦИОНАЛ.md](НЕРЕАЛИЗОВАННЫЙ_ФУНКЦИОНАЛ.md)** ⭐ — что реализовано, что сознательно
-   не перенесено из C++, реальный остаток (сверено с кодом 2026-12-12)
+6. **[НЕРЕАЛИЗОВАННЫЙ_ФУНКЦИОНАЛ.md](НЕРЕАЛИЗОВАННЫЙ_ФУНКЦИОНАЛ.md)** ⭐ — что реализовано,
+   что сознательно не перенесено из C++, реальный остаток (сверено с кодом 2026-12-12)
 7. **[HEADLESS_AUDIT.md](HEADLESS_AUDIT.md)** ⭐ — аудит паритета с C++ FIDO v1.8
    (агент-симулятор `headless_sim.py`, 2026-12-07): OK=52, FAIL=0, WARN=0
-8. **[CHANGELOG.md](CHANGELOG.md)** — история изменений (от 0.1 alpha до Эхо-UI)
-9. **[PROJECT_COMPLETE.md](PROJECT_COMPLETE.md)** — отчёт о завершении v3.0 (2025-11-08)
-   + сводка изменений декабря 2026
+8. **[CHANGELOG.md](CHANGELOG.md)** — история изменений (0.1 alpha → паритет с C++ → Эхо-UI → consolidation в wiki)
 
 ---
 
-## 🔬 Исторические отчёты (не редактировать под текущий код)
+## 📦 Архив
 
-10. **[CRITICAL_BUGS_SUMMARY.md](CRITICAL_BUGS_SUMMARY.md)** — 10 «критических» ошибок
-    сравнения C++/Python; все исправлены (коммиты 1.0/1.0.1), статус 2026-12-12
-11. **[COMPARISON_REPORT.md](COMPARISON_REPORT.md)** — черновик построчного сравнения
-    (устарел; замещён HEADLESS_AUDIT.md и CRITICAL_BUGS_SUMMARY.md)
-12. **[POINTS_SYSTEM_IMPLEMENTATION.md](POINTS_SYSTEM_IMPLEMENTATION.md)** — отчёт о
-    системе поинтов (v3.0, 2025-11-08)
-13. **[SPECIAL_OFFERS_IMPLEMENTATION.md](SPECIAL_OFFERS_IMPLEMENTATION.md)** — отчёт о
-    спецпредложениях работы (v2.2, 2025-11-08)
+9. **[ARCHIVE.md](ARCHIVE.md)** — скомпонованные исторические отчёты:
+   10 исправленных критических ошибок сравнения C++/Python, снимок
+   завершения v3.0 (2025-11-08), система поинтов, спецпредложения работы.
+   Полные тексты исходных отчётов — в истории git.
 
 ---
 
@@ -76,14 +70,19 @@
 
 ---
 
-## 📌 Удалённые файлы (устаревшие)
+## 📌 Удалённые / объединённые файлы
 
-- ❌ `FINAL_STATUS.md` — заменён на PROJECT_COMPLETE.md
+- ❌ `FINAL_STATUS.md` — заменён на PROJECT_COMPLETE.md (ныне в ARCHIVE.md)
 - ❌ `CODE_READINESS_REPORT.md` — устаревший промежуточный отчёт
-- ❌ `TEST_REPORT.md` / `FINAL_TEST_REPORT.md` — отчёты о тестировании удалены;
-  актуальные цифры — в TESTING.md и CHANGELOG.md
+- ❌ `TEST_REPORT.md` / `FINAL_TEST_REPORT.md` — актуальные цифры в TESTING.md и CHANGELOG.md
 - ❌ `BUGFIX_MARKDOWN_ESCAPE.md`, `USER_ISOLATION_ANALYSIS.md`, `AUTOSAVE_FEATURE.md` —
   включены в TECHNICAL_NOTES.md
+- 📦 **Объединены в ARCHIVE.md (2026-12-13):** PROJECT_COMPLETE.md,
+  CRITICAL_BUGS_SUMMARY.md, POINTS_SYSTEM_IMPLEMENTATION.md,
+  SPECIAL_OFFERS_IMPLEMENTATION.md
+- ❌ **COMPARISON_REPORT.md** — удалён без объединения: незаконченный
+  противоречивый черновик сравнения, замещён HEADLESS_AUDIT.md
+  и CRITICAL_BUGS_SUMMARY.md (ныне раздел 1 ARCHIVE.md)
 
 ---
 

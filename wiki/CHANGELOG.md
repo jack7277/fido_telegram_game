@@ -18,6 +18,10 @@
   HEADLESS_AUDIT.md и CRITICAL_BUGS_SUMMARY.md)
 - POINTS_SYSTEM_IMPLEMENTATION.md / SPECIAL_OFFERS_IMPLEMENTATION.md
   помечены как исторические отчёты
+- **Оптимизация wiki:** 5 исторических отчётов скомпонованы в `wiki/ARCHIVE.md`
+  (PROJECT_COMPLETE, CRITICAL_BUGS_SUMMARY, POINTS_SYSTEM, SPECIAL_OFFERS —
+  сжато; COMPARISON_REPORT.md удалён как битый черновик). .md-файлов стало
+  10 вместо 14; полные тексты — в истории git (`git show 51ede85:wiki/<имя>`)
 
 ### Добавлено
 - `.env.example` — шаблон, на который ссылались ENV_SETUP/CLAUDE/README,
