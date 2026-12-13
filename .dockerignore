@@ -31,4 +31,5 @@ c_src/
 # Разработка/тесты (запускаются на хосте)
 tests/
 headless_sim.py
-HEADLESS_AUDIT.md
+wiki/
+*.md
