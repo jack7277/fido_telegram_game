@@ -1,7 +1,8 @@
 # FIDO Life Simulator - Telegram Bot
 
-**Version:** 3.1 ✅
-**Status:** 100% Feature Complete
+**Version:** 3.1.1 (документация обновлена 2026-12-13)
+**Status:** игровая логика — 100% паритет с C++ FIDO v1.8 (HEADLESS_AUDIT.md);
+актуальный список функционала — НЕРЕАЛИЗОВАННЫЙ_ФУНКЦИОНАЛ.md
 
 A Python 3 port of the classic FidoNet life simulator game, adapted for Telegram.
 
@@ -45,6 +46,14 @@ pip install -r requirements.txt
 
 4. **Set your bot token:**
 
+**Primary — `.env` file** (see [ENV_SETUP.md](ENV_SETUP.md)):
+```bash
+cp .env.example .env
+# edit .env: TELEGRAM_BOT_TOKEN=your_token_here
+```
+
+**Alternatively — environment variable:**
+
 **On Linux/Mac:**
 ```bash
 export TELEGRAM_BOT_TOKEN='your_token_here'
@@ -73,7 +82,8 @@ python run_bot.py
 2. Send `/start` to begin
 3. Click **🆕 Новая игра** button
 4. Follow the prompts to:
-   - Choose your city (23 cities available: Moscow, Saint Petersburg, and 21 more)
+   - Choose your city (22 cities available — точно по C++ `cities[]`:
+     Moscow, Saint Petersburg, Vladivostok, Kiev, Kharkov and others)
    - Select country stability (stable/unstable)
    - Enter your player name
 
@@ -83,16 +93,23 @@ The bot uses **button-based interface** for easy interaction:
 
 **Main Menu Buttons:**
 ```
-📊 Статус     💻 BBS
+📊 Статус     📧 Почта
+📞 BBS        💼 Работа
+😴 Спать      🎮 Развлечься
 📚 Учёба      🔧 Улучшения
 💾 Софт       👥 Друзья
-💼 Работа     😴 Спать
-🎮 Развлечься ⏭ След. день
+📡 Поинты     🎓 Экзамен
+⚙️ Настройки  🌙 Закончить день
+💾 Сохранить
 ```
 
 **Available Commands:**
 - `/start` - Start the bot and show main menu
+- `/help` - Help
+- `/new` - New game (character creation)
 - `/status` - View detailed player status
+- `/mail` - Echo conferences list
+- `/exam` - Status exam (User → Point)
 - `/bbs` - Call a BBS to upload/download files
 - `/study` - Enroll in university or courses
 - `/upgrade` - Upgrade computer equipment
@@ -101,8 +118,10 @@ The bot uses **button-based interface** for easy interaction:
 - `/work` - Find or quit job
 - `/sleep` - Sleep to restore energy
 - `/entertainment` - Boost mood by having fun
+- `/vacation <сумма>` - Bribe to "oversleep" (5-999$, C++ меню 'T')
+- `/autopilot` - Autopilot settings (C++ меню 'T')
 - `/endday` - End current day (auto-saves)
-- `/save` - Manually save your game
+- `/save` - Manually save your game (reputation penalty on non-Sunday)
 - `/load` - Load your saved game
 
 ### Game Mechanics
@@ -151,7 +170,7 @@ The bot uses **button-based interface** for easy interaction:
 - Special offers at high reputation (USA, shop jobs)
 
 **Study System:**
-- **University:** 4 years, needs skill 30+, stipend $30-50/month, deferment from army
+- **University:** 4 years, needs skill 30+, stipend $30/month (с 1 сентября), deferment from army
 - **Courses:** 3 months, costs $100/month, quick skill growth
 - Study intensity: 10%-200% (affects grades and time spent)
 - Exams and sessions twice per year
@@ -186,7 +205,8 @@ The bot uses **button-based interface** for easy interaction:
   - Flame (Style=3): fast skill gain, but lose friends
 - **Borrow money:** From friends until end of month
 - **Moderator [+]:** Can get banned for 92 days after 3 [+]
-- **Life events:** Random loans, debt repayment
+- **Life events:** «друг занимает у вас» (строго по C++ newday; кражи/находки
+  не перенесены — их нет в оригинале)
 
 **Equipment:**
 - **Computers:** 286 → 386DX40 → 486DX2/66 → 486DX100 → Pentium-133 → Pentium-166 → Pentium Pro 200
@@ -234,7 +254,7 @@ The bot uses **button-based interface** for easy interaction:
 ### Events & Economy
 - ✅ Economic crises in unstable countries
 - ✅ Social system (friends, loans, [+] from moderators)
-- ✅ Random life events (theft, findings, loans)
+- ✅ Random life events («друг занимает у вас», по C++ newday)
 - ✅ Work events (bonuses, penalties)
 
 ### Technical
@@ -251,16 +271,21 @@ The bot uses **button-based interface** for easy interaction:
 
 ```
 fido/
-├── models.py           # Core data models (Person, Echo, BBS, Date)
-├── game_logic.py       # Game logic (~1650 lines, all mechanics)
-├── telegram_bot.py     # Telegram bot interface (~1300 lines)
+├── models.py           # Core data models (Person, Echo, BBS, Date), ~626 lines
+├── game_logic.py       # Game logic (~2861 lines, all mechanics, C++ parity)
+├── telegram_bot.py     # Telegram bot interface (~1712 lines)
+├── tg_net.py           # Network layer: Telegram API IP pinning, retries, PROXY
+├── headless_sim.py     # Headless agent-simulator for C++ parity audit
 ├── run_bot.py          # Launcher script
+├── run_tests.py        # Test runner wrapper
 ├── requirements.txt    # Python dependencies
+├── tests/              # pytest: unit + integration (101 tests)
 ├── c_src/              # Original C++ source files
-│   ├── FIDO.CPP       # Original game logic
-│   ├── DATE.CPP       # Date handling
+│   ├── FIDO.CPP       # Original game logic (+ FIDO_decoded.txt)
+│   ├── DATE.CPP       # Date handling (+ DATE_decoded.txt)
 │   └── WNDS.C         # Original UI code
-├── *.BBS               # BBS welcome screens (ASCII art)
+├── Dockerfile / docker-compose.yml / docker-compose.dev.yml
+├── *.BBS               # BBS welcome screens (ASCII art, CP866)
 └── saves/              # Save files (created automatically)
 ```
 
@@ -276,13 +301,13 @@ Games are automatically saved:
 ## Credits
 
 - **Original game:** Yuri Nesterenko (YuN) - FIDO v1.8 (1997-1998)
-- **Python/Telegram conversion:** This project (2025)
-- **Version:** 3.1
-- **Code:** ~5,500+ lines of Python
-- **Tests:** 81 unit tests (100% passing)
-- **Documentation:** 12 comprehensive .md files
-- **Cities:** 23 (22 from original + Dzerzhinsk)
-- **Status:** 100% Feature Complete ✅
+- **Python/Telegram conversion:** This project (2025-2026)
+- **Version:** 3.1.1 (2026-12-13)
+- **Code:** ~5,200 lines (основные модули) / ~7,400 lines (весь Python)
+- **Tests:** 101 (100% passing), покрытие ~30%
+- **Documentation:** 14 comprehensive .md files
+- **Cities:** 22 (точно по C++ cities[])
+- **Status:** 100% паритет игровой логики с C++ ✅
 
 ## License
 

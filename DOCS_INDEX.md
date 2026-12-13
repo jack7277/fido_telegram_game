@@ -1,130 +1,88 @@
 # 📚 Индекс документации FIDO Telegram Bot
 
-**Версия:** 3.0 COMPLETE
-**Дата:** 2025-11-08
+**Обновлено:** 2026-12-13
+**Статус проекта:** игровая логика — 100% паритет с C++ FIDO v1.8
+(HEADLESS_AUDIT.md); UI — Telegram-бот с кнопками; 101 тест, покрытие ~30%.
 
 ---
 
 ## 🎯 Начало работы
 
 ### Для пользователей
-1. **[README_TELEGRAM.md](README_TELEGRAM.md)** - Описание проекта и основная информация
-2. **[ENV_SETUP.md](ENV_SETUP.md)** - Настройка окружения и токена
+1. **[README_TELEGRAM.md](README_TELEGRAM.md)** — описание проекта, установка, как играть
+2. **[ENV_SETUP.md](ENV_SETUP.md)** — настройка токена (`.env` / `.env.example`)
 
 ### Для разработчиков
-3. **[CLAUDE.md](CLAUDE.md)** - Инструкции для Claude Code при работе с проектом
-4. **[TESTING.md](TESTING.md)** - Руководство по тестированию
+3. **[CLAUDE.md](CLAUDE.md)** — инструкции для AI-агента: архитектура, системы, частые задачи
+4. **[TESTING.md](TESTING.md)** — руководство по тестированию (pytest, покрытие, headless-аудит)
+5. **[TECHNICAL_NOTES.md](TECHNICAL_NOTES.md)** — технические решения (изоляция, автосохранение, сетевой слой, дат)
 
 ---
 
-## 📊 Статус проекта
+## 📊 Статус проекта (актуальные документы)
 
-5. **[PROJECT_COMPLETE.md](PROJECT_COMPLETE.md)** ⭐ - **Финальный отчет о завершении проекта (100%)**
-6. **[CHANGELOG.md](CHANGELOG.md)** - История изменений по версиям
-7. **[НЕРЕАЛИЗОВАННЫЙ_ФУНКЦИОНАЛ.md](НЕРЕАЛИЗОВАННЫЙ_ФУНКЦИОНАЛ.md)** - Статус реализации функционала
-
----
-
-## 🔬 Технические отчеты
-
-### Реализация функций
-8. **[POINTS_SYSTEM_IMPLEMENTATION.md](POINTS_SYSTEM_IMPLEMENTATION.md)** - Система управления поинтами (v3.0)
-9. **[SPECIAL_OFFERS_IMPLEMENTATION.md](SPECIAL_OFFERS_IMPLEMENTATION.md)** - Специальные предложения работы (v2.2)
-
-### Тестирование
-10. **[FINAL_TEST_REPORT.md](FINAL_TEST_REPORT.md)** - Финальный отчет о тестировании (81 тест, 100%)
-
-### Технические решения
-11. **[TECHNICAL_NOTES.md](TECHNICAL_NOTES.md)** - Технические заметки (изоляция, автосохранение, исправления)
+6. **[НЕРЕАЛИЗОВАННЫЙ_ФУНКЦИОНАЛ.md](НЕРЕАЛИЗОВАННЫЙ_ФУНКЦИОНАЛ.md)** ⭐ — что реализовано, что сознательно
+   не перенесено из C++, реальный остаток (сверено с кодом 2026-12-12)
+7. **[HEADLESS_AUDIT.md](HEADLESS_AUDIT.md)** ⭐ — аудит паритета с C++ FIDO v1.8
+   (агент-симулятор `headless_sim.py`, 2026-12-07): OK=52, FAIL=0, WARN=0
+8. **[CHANGELOG.md](CHANGELOG.md)** — история изменений (от 0.1 alpha до Эхо-UI)
+9. **[PROJECT_COMPLETE.md](PROJECT_COMPLETE.md)** — отчёт о завершении v3.0 (2025-11-08)
+   + сводка изменений декабря 2026
 
 ---
 
-## 📖 Структура документации
+## 🔬 Исторические отчёты (не редактировать под текущий код)
 
-```
-Документация (11 файлов)
-│
-├── 🚀 Быстрый старт
-│   ├── README_TELEGRAM.md       - Что это и зачем
-│   └── ENV_SETUP.md            - Как запустить
-│
-├── 👨‍💻 Для разработчиков
-│   ├── CLAUDE.md               - Инструкции для AI
-│   ├── TESTING.md              - Как тестировать
-│   └── TECHNICAL_NOTES.md      - Технические решения
-│
-├── 📊 Статус и история
-│   ├── PROJECT_COMPLETE.md     - Финальный статус (100%)
-│   ├── CHANGELOG.md            - История версий
-│   └── НЕРЕАЛИЗОВАННЫЙ_...md   - Статус функционала
-│
-└── 🔬 Технические отчеты
-    ├── POINTS_SYSTEM_...md     - Система поинтов
-    ├── SPECIAL_OFFERS_...md    - Спец. предложения
-    └── FINAL_TEST_REPORT.md    - Тестирование
-
-```
+10. **[CRITICAL_BUGS_SUMMARY.md](CRITICAL_BUGS_SUMMARY.md)** — 10 «критических» ошибок
+    сравнения C++/Python; все исправлены (коммиты 1.0/1.0.1), статус 2026-12-12
+11. **[COMPARISON_REPORT.md](COMPARISON_REPORT.md)** — черновик построчного сравнения
+    (устарел; замещён HEADLESS_AUDIT.md и CRITICAL_BUGS_SUMMARY.md)
+12. **[POINTS_SYSTEM_IMPLEMENTATION.md](POINTS_SYSTEM_IMPLEMENTATION.md)** — отчёт о
+    системе поинтов (v3.0, 2025-11-08)
+13. **[SPECIAL_OFFERS_IMPLEMENTATION.md](SPECIAL_OFFERS_IMPLEMENTATION.md)** — отчёт о
+    спецпредложениях работы (v2.2, 2025-11-08)
 
 ---
 
-## 🗂️ Краткое описание каждого файла
+## 🗂️ Не-документация (код и инфраструктура)
 
-| Файл | Описание | Важность |
-|------|----------|----------|
-| **README_TELEGRAM.md** | Основное описание проекта | 🔴 Обязательно |
-| **PROJECT_COMPLETE.md** | Финальный статус проекта | 🔴 Обязательно |
-| **ENV_SETUP.md** | Настройка токена и запуск | 🟡 Важно |
-| **CLAUDE.md** | Инструкции для AI-помощника | 🟡 Важно |
-| **CHANGELOG.md** | История изменений | 🟡 Важно |
-| **TESTING.md** | Руководство по тестам | 🟢 Полезно |
-| **TECHNICAL_NOTES.md** | Технические решения | 🟢 Полезно |
-| **НЕРЕАЛИЗОВАННЫЙ_ФУНКЦИОНАЛ.md** | Статус реализации | 🟢 Полезно |
-| **POINTS_SYSTEM_IMPLEMENTATION.md** | Отчет о поинтах | 🔵 Справочно |
-| **SPECIAL_OFFERS_IMPLEMENTATION.md** | Отчет о спец. предложениях | 🔵 Справочно |
-| **FINAL_TEST_REPORT.md** | Отчет о тестировании | 🔵 Справочно |
+- `models.py`, `game_logic.py`, `telegram_bot.py` — основные модули (см. CLAUDE.md)
+- `tg_net.py` — сетевой слой (IP-пиннинг, ретраи, `PROXY`)
+- `headless_sim.py` — агент-симулятор аудита паритета с C++
+- `c_src/` — оригинальный C++ FIDO v1.8 (FIDO.CPP, DATE.CPP, WNDS.C + расшифровки)
+- `Dockerfile`, `docker-compose.yml`, `docker-compose.dev.yml` — запуск в контейнере
+- `tests/` — pytest: unit (models, game_logic, tg_net) + integration (сценарии)
+- `1.BBS`–`10.BBS` — ASCII-арт заставок BBS (CP866)
 
 ---
 
 ## 🎯 С чего начать?
 
 ### Новый пользователь
-1. Прочитай **README_TELEGRAM.md**
-2. Настрой окружение по **ENV_SETUP.md**
-3. Запусти бота и играй!
+1. README_TELEGRAM.md → 2. ENV_SETUP.md → запускай `python run_bot.py`
 
 ### Разработчик
-1. Прочитай **README_TELEGRAM.md** + **CLAUDE.md**
-2. Изучи **TECHNICAL_NOTES.md**
-3. Запусти тесты по **TESTING.md**
-4. Посмотри **PROJECT_COMPLETE.md** для полной картины
+1. CLAUDE.md (архитектура и системы)
+2. НЕРЕАЛИЗОВАННЫЙ_ФУНКЦИОНАЛ.md (текущий статус и остаток)
+3. HEADLESS_AUDIT.md (что и как проверялось против C++)
+4. Тесты: `python -m pytest tests -q`; паритет: `python headless_sim.py --games 5 --days 60`
 
-### AI-помощник (Claude Code)
-1. Основные инструкции: **CLAUDE.md**
-2. Статус проекта: **PROJECT_COMPLETE.md**
-3. История: **CHANGELOG.md**
+### AI-помощник
+1. CLAUDE.md — основные инструкции
+2. НЕРЕАЛИЗОВАННЫЙ_ФУНКЦИОНАЛ.md — статус проекта
+3. CHANGELOG.md — история
 
 ---
 
 ## 📌 Удалённые файлы (устаревшие)
 
-Следующие файлы были удалены как устаревшие:
-
-- ❌ `FINAL_STATUS.md` - заменён на **PROJECT_COMPLETE.md**
-- ❌ `CODE_READINESS_REPORT.md` - устаревший промежуточный отчёт
-- ❌ `TEST_REPORT.md` - заменён на **FINAL_TEST_REPORT.md**
-- ❌ `BUGFIX_MARKDOWN_ESCAPE.md` - включён в **TECHNICAL_NOTES.md**
-- ❌ `USER_ISOLATION_ANALYSIS.md` - включён в **TECHNICAL_NOTES.md**
-- ❌ `AUTOSAVE_FEATURE.md` - включён в **TECHNICAL_NOTES.md**
+- ❌ `FINAL_STATUS.md` — заменён на PROJECT_COMPLETE.md
+- ❌ `CODE_READINESS_REPORT.md` — устаревший промежуточный отчёт
+- ❌ `TEST_REPORT.md` / `FINAL_TEST_REPORT.md` — отчёты о тестировании удалены;
+  актуальные цифры — в TESTING.md и CHANGELOG.md
+- ❌ `BUGFIX_MARKDOWN_ESCAPE.md`, `USER_ISOLATION_ANALYSIS.md`, `AUTOSAVE_FEATURE.md` —
+  включены в TECHNICAL_NOTES.md
 
 ---
 
-## 🔄 Актуальность документации
-
-✅ **Все файлы актуальны по состоянию на 2025-11-08**
-
-Проект полностью завершён (100%), документация соответствует финальной версии 3.0.
-
----
-
-**Последнее обновление:** 2025-11-08
-**Версия проекта:** 3.0 COMPLETE
+**Последнее обновление:** 2026-12-13
